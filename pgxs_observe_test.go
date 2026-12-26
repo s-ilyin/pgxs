@@ -156,7 +156,10 @@ func TestObserver_BucketOperations(t *testing.T) {
 
 		got, err := b.Query(t.Context(), `SELECT * FROM {schema}.users WHERE id = $1`, 1)
 		require.NoError(t, err)
-		require.Same(t, rows, got)
+		// Результат обёрнут в leasedRows, чтобы удерживать lifecycle-lease
+		// до исчерпания строк или Close.
+		require.NotSame(t, rows, got)
+		require.NotNil(t, got)
 
 		cm.poolMock.EXPECT().
 			Query(mock.Anything, `SELECT * FROM bucket_2.users WHERE id = $1`, mock.Anything).

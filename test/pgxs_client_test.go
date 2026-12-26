@@ -3,6 +3,7 @@
 package test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -101,7 +102,9 @@ func setupTestClient(t *testing.T) setupTest {
 func setupTestClose(setup setupTest) {
 	setup.pgShard1.Close()
 	setup.pgShard2.Close()
-	setup.client.Close()
+	if err := setup.client.Shutdown(context.Background()); err != nil {
+		panic(err)
+	}
 }
 
 // cleanupTestData очищает все таблицы перед тестом
@@ -302,7 +305,9 @@ func Test_Query_InvalidSQL(t *testing.T) {
 				pgxs.WithBatchTx(batchTx),
 			)
 			require.NoError(t, err)
-			defer client.Close()
+			defer func() {
+				require.NoError(t, client.Shutdown(context.Background()))
+			}()
 
 			// Счётчик вызовов callback'а query (по одному на элемент за попытку).
 			var queryCalls int

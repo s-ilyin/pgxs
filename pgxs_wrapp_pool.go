@@ -16,12 +16,25 @@ type WrapPool interface {
 	Close()
 }
 
-// PoolManager управляет пулами соединений для всех шардов.
+// wrapPool управляет пулами соединений для всех шардов.
+//
+// Жизненный цикл менеджера:
+//   - до Close() поля pools содержат пулы всех шардов, closed == false;
+//   - Close() под мьютексом помечает менеджер закрытым, забирает карту пулов
+//     и обнуляет её, затем отпускает мьютекс и закрывает пулы параллельно.
+//
+// Мьютекс никогда не удерживается во время pool.Close(): это позволяет
+// GetPool/Stats быстро возвращать закрытое состояние и не блокировать
+// вызывающих на время остановки медленного шарда.
 type wrapPool struct {
 	mu     sync.RWMutex
 	pools  map[string]Pool // имя шарда -> пул
 	config *Config
 	opts   []PoolOption // опции, применённые при создании
+	closed bool         // менеджер закрыт (защищается mu)
+	// closeOnce гарантирует однократное закрытие пулов и ожидание
+	// завершения Close() всеми конкурентными вызовами.
+	closeOnce sync.Once
 }
 
 // PoolOption определяет функцию настройки конфигурации пула.
@@ -131,11 +144,15 @@ func newPool(ctx context.Context, cfg *Config, opts ...PoolOption) (*wrapPool, e
 }
 
 // GetPool возвращает пул для указанного шарда.
-// Если шард не найден, возвращает ошибку.
+// Если менеджер закрыт, возвращает ErrClientClosed; если шард не найден —
+// ошибку с именем шарда.
 func (wp *wrapPool) GetPool(shardName string) (Pool, error) {
 	wp.mu.RLock()
 	defer wp.mu.RUnlock()
 
+	if wp.closed {
+		return nil, ErrClientClosed
+	}
 	pool, ok := wp.pools[shardName]
 	if !ok {
 		return nil, fmt.Errorf("shard %q not found", shardName)
@@ -144,10 +161,14 @@ func (wp *wrapPool) GetPool(shardName string) (Pool, error) {
 }
 
 // Stats возвращает статистику по всем пулам (имя шарда -> pgxpool.Stat).
+// После начала закрытия возвращает пустую map, не дожидаясь завершения Close.
 func (wp *wrapPool) Stats() map[string]*pgxpool.Stat {
 	wp.mu.RLock()
 	defer wp.mu.RUnlock()
 
+	if wp.closed {
+		return map[string]*pgxpool.Stat{}
+	}
 	stats := make(map[string]*pgxpool.Stat, len(wp.pools))
 	for name, pool := range wp.pools {
 		stats[name] = pool.Stat()
@@ -155,13 +176,32 @@ func (wp *wrapPool) Stats() map[string]*pgxpool.Stat {
 	return stats
 }
 
-// Close закрывает все пулы и очищает карту.
+// Close закрывает все пулы параллельно и очищает карту.
+//
+// Порядок действий важен:
+//  1. Под write-lock помечаем менеджер закрытым и забираем карту пулов,
+//     сразу обнуляя wp.pools. После этого GetPool/Stats видят закрытое
+//     состояние и не ждут завершения закрытия.
+//  2. Отпускаем lock.
+//  3. Закрываем все пулы в отдельных горутинах и ждём завершения через
+//     WaitGroup. Медленный шард больше не задерживает закрытие остальных.
+//
+// sync.Once делает Close идемпотентным: повторные и конкурентные вызовы
+// дожидаются завершения первого вызова и не закрывают пулы повторно.
 func (wp *wrapPool) Close() {
-	wp.mu.Lock()
-	defer wp.mu.Unlock()
+	wp.closeOnce.Do(func() {
+		wp.mu.Lock()
+		wp.closed = true
+		pools := wp.pools
+		wp.pools = nil
+		wp.mu.Unlock()
 
-	for _, pool := range wp.pools {
-		pool.Close()
-	}
-	wp.pools = nil
+		var wg sync.WaitGroup
+		for _, pool := range pools {
+			wg.Go(func() {
+				pool.Close()
+			})
+		}
+		wg.Wait()
+	})
 }

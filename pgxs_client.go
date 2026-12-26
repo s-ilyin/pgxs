@@ -28,6 +28,11 @@ type Client struct {
 	batchTx        bool
 	schemaNames    []string
 	observer       Observer
+
+	// lifecycle хранит состояние open/draining/closed, счётчик in-flight
+	// операций и каналы синхронизации Shutdown.
+	// Нулевое значение = StateOpen, поэтому тестовые клиенты не требуют init.
+	lifecycle clientLifecycle
 }
 
 // ClientOption – функциональная опция для клиента.
@@ -110,11 +115,6 @@ func New(ctx context.Context, cfg Config, opts ...ClientOption) (*Client, error)
 	return c, nil
 }
 
-// Close закрывает все пулы.
-func (c *Client) Close() {
-	c.wrapPool.Close()
-}
-
 // Stats возвращает статистику по пулам всех шардов.
 func (c *Client) Stats() map[string]*pgxpool.Stat {
 	return c.wrapPool.Stats()
@@ -138,6 +138,11 @@ func (c *Client) replaceSchema(sql, schema string) string {
 }
 
 func (c *Client) bucketTarget(bucketID BucketID) (shard, schema string, pool Pool, err error) {
+	// Во время draining/closed клиента не резолвим новые ручки: вызывающий
+	// должен получить ErrClientClosed, а не ошибку пула/маппинга.
+	if err := c.ensureOpen(); err != nil {
+		return "", "", nil, err
+	}
 	shard, schema, err = c.resolve(bucketID)
 	if err != nil {
 		return "", "", nil, err

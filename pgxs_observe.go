@@ -92,6 +92,9 @@ func (c *Client) startOperation(ctx context.Context, info OperationInfo) (contex
 
 // observedQueryRow оборачивает pgx.Row, чтобы зафиксировать результат Scan.
 // Если observer не задан, возвращает исходный Row без обёртки.
+//
+// Используется для QueryRow внутри транзакции: lifecycle-lease там не нужен,
+// потому что транзакция уже удерживает свой lease до Commit/Rollback.
 func (c *Client) observedQueryRow(
 	ctx context.Context,
 	info OperationInfo,
@@ -107,36 +110,31 @@ func (c *Client) observedQueryRow(
 		finish(nil)
 		return nil
 	}
-	return &observedRow{row: row, finish: finish}
+	// lease == nil: освобождать нечего, finish сработает на Scan.
+	return &leasedRow{row: row, finish: finish}
 }
 
-type observedRow struct {
-	row    pgx.Row
-	finish func(error)
-	once   sync.Once
-}
-
-func (r *observedRow) Scan(dest ...any) error {
-	err := r.row.Scan(dest...)
-	r.once.Do(func() {
-		r.finish(err)
-	})
-	return err
-}
-
-// observeBatchResults оборачивает pgx.BatchResults, чтобы завершить операцию
-// SendBatch при Close и передать в Observer первую возникшую ошибку.
-func observeBatchResults(br pgx.BatchResults, finish func(error)) pgx.BatchResults {
+// observeBatchResults оборачивает pgx.BatchResults, чтобы:
+//   - завершить операцию SendBatch при Close и передать в Observer первую
+//     возникшую ошибку;
+//   - освободить lifecycle-lease (если он передан) ровно один раз при Close
+//     или сразу, если пул вернул nil.
+//
+// lease может быть nil (например, для SendBatch внутри транзакции, где
+// lifecycle уже покрыт lease транзакции).
+func observeBatchResults(br pgx.BatchResults, finish func(error), lease *clientLease) pgx.BatchResults {
 	if br == nil {
 		finish(nil)
+		lease.Release()
 		return nil
 	}
-	return &observedBatchResults{br: br, finish: finish}
+	return &observedBatchResults{br: br, finish: finish, lease: lease}
 }
 
 type observedBatchResults struct {
 	br     pgx.BatchResults
 	finish func(error)
+	lease  *clientLease
 
 	once sync.Once
 	mu   sync.Mutex
@@ -174,18 +172,23 @@ func (r *observedBatchResults) QueryRow() pgx.Row {
 	return &observedBatchRow{row: row, results: r}
 }
 
-func (r *observedBatchResults) Close() error {
-	err := r.br.Close()
-	r.record(err)
+func (r *observedBatchResults) Close() (err error) {
+	// Defer гарантирует завершение Observer и освобождение lease даже при
+	// панике во внутреннем Close; повторные вызовы Close безопасны
+	// благодаря sync.Once.
+	defer func() {
+		r.record(err)
 
-	r.mu.Lock()
-	finalErr := r.err
-	r.mu.Unlock()
+		r.mu.Lock()
+		finalErr := r.err
+		r.mu.Unlock()
 
-	r.once.Do(func() {
-		r.finish(finalErr)
-	})
-	return err
+		r.once.Do(func() {
+			r.finish(finalErr)
+			r.lease.Release()
+		})
+	}()
+	return r.br.Close()
 }
 
 type observedBatchRow struct {
@@ -203,6 +206,14 @@ func (r *observedBatchRow) Scan(dest ...any) error {
 // Возвращает nil, если все шарды ответили, иначе объединённую ошибку по шардам.
 // Для каждого шарда создаётся операция OpPing в Observer.
 func (c *Client) Ping(ctx context.Context) error {
+	// Ping — единая in-flight операция на всё время параллельной проверки
+	// шардов. Если клиент уже закрывается, проверка не запускается.
+	lease, err := c.acquireLease()
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
+
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex

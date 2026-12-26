@@ -18,6 +18,7 @@
 - **Отвязка от `*Client`.** Массовые функции принимают интерфейс `BatchRunner`, а для репозиториев есть ручка `Bucket` с `pgx`-подобным API.
 - **Без внутренних retry.** Повторные попытки — ответственность вызывающей стороны.
 - **Наблюдаемость.** Хук `Observer` для трассировки, метрик и логов операций pgxs, `WithPoolTracer` для SQL-трассировки pgx, `Ping` и `Stats` для здоровья и статистики пулов.
+- **Жизненный цикл и graceful shutdown.** Состояния `open → draining → closed`, идемпотентный `Shutdown(ctx)` с ожиданием in-flight операций и таймаутом, `State()` и `InFlight()` для readiness probe и метрик.
 
 ---
 
@@ -92,8 +93,18 @@ client, err := pgxs.New(ctx, cfg,
 if err != nil {
     log.Fatal(err)
 }
-defer client.Close()
+// При завершении работы вызовите Shutdown(ctx): он перестанет принимать
+// новые операции, дождётся in-flight и закроет пулы.
+defer func() {
+    shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+    defer cancel()
+    if err := client.Shutdown(shutdownCtx); err != nil {
+        log.Printf("pgxs shutdown: %v", err)
+    }
+}()
 ```
+
+Подробнее о graceful shutdown — в разделе [Жизненный цикл и graceful shutdown](#жизненный-цикл-и-graceful-shutdown).
 
 ### 3. Определение модели
 
@@ -428,6 +439,28 @@ func (c *Client) Stats() map[string]*pgxpool.Stat
 
 `Ping` параллельно проверяет доступность всех шардов и возвращает объединённую ошибку по шардам (или `nil`). `Stats` возвращает статистику `pgxpool` по каждому шарду. Подробнее — в разделе [Наблюдаемость](#наблюдаемость).
 
+### Методы жизненного цикла
+
+```go
+var ErrClientClosed error
+
+type ClientState int
+
+const (
+    StateOpen ClientState = iota
+    StateDraining
+    StateClosed
+)
+
+func (s ClientState) String() string
+
+func (c *Client) Shutdown(ctx context.Context) error
+func (c *Client) State() ClientState
+func (c *Client) InFlight() int
+```
+
+`Shutdown(ctx)` переводит клиент в `StateDraining`, дожидается завершения in-flight операций, затем параллельно закрывает пулы всех шардов и переводит клиент в `StateClosed`. Метод идемпотентен. Для остановки клиента используйте `Shutdown(ctx)`. Подробнее — в разделе [Жизненный цикл и graceful shutdown](#жизненный-цикл-и-graceful-shutdown).
+
 ---
 
 ## Наблюдаемость
@@ -595,6 +628,228 @@ for shard, st := range client.Stats() {
 
 ---
 
+## Жизненный цикл и graceful shutdown
+
+Клиент проходит через три состояния. Переход в `StateDraining` означает, что **новые** операции больше не принимаются, а уже начатые (in-flight) операции получают возможность завершиться штатно.
+
+```
+                       Shutdown(ctx)
+     StateOpen ─────────────────────────────────────▶ StateDraining
+        │                                                 │
+        │                                                 │ InFlight() == 0
+        │                                                 │ и пулы закрыты
+        │                                                 ▼
+        └────────────────────────────────────────────▶ StateClosed
+```
+
+### Состояния клиента
+
+| Состояние | Новые операции | Уже начатые операции | Что происходит внутри |
+|---|---|---|---|
+| `StateOpen` | Выполняются | Выполняются | Обычная работа клиента. |
+| `StateDraining` | Сразу возвращают `ErrClientClosed` | Продолжают работать и завершаются | `Shutdown` ждёт `InFlight() == 0`, затем закрывает пулы. |
+| `StateClosed` | Возвращают `ErrClientClosed` | Завершены; пулы закрыты | `wrapPool.Close()` завершён, клиент полностью остановлен. |
+
+`ErrClientClosed` — отдельная экспортируемая ошибка:
+
+```go
+var ErrClientClosed = errors.New("pgxs: client is closed")
+```
+
+Её можно проверять через `errors.Is(err, pgxs.ErrClientClosed)` и отличать остановку клиента от ошибок БД, маппинга или конфигурации.
+
+### Как работает `Shutdown(ctx)`
+
+```
+Shutdown(ctx)
+  │
+  ├─ клиент уже StateClosed? ──▶ вернуть nil
+  │
+  ├─ StateOpen ──▶ StateDraining
+  │                 новые операции ──▶ ErrClientClosed
+  │
+  ├─ ждать завершения in-flight операций (InFlight() == 0)
+  │     ├─ ctx истёк ──▶ запустить закрытие пулов в фоне ──▶ вернуть ctx.Err()
+  │     └─ все операции завершены
+  │
+  ├─ закрыть пулы всех шардов параллельно (wrapPool.Close)
+  │     ├─ ctx истёк ──▶ вернуть ctx.Err() (закрытие продолжается в фоне)
+  │     └─ пулы закрыты
+  │
+  └─ StateClosed ──▶ вернуть nil
+```
+
+Ключевые свойства:
+
+- **Идемпотентность.** Повторный вызов `Shutdown` после завершения возвращает `nil`. Конкурентные вызовы `Shutdown` разделяют одни и те же каналы ожидания и один вызов `wrapPool.Close()`.
+- **Новые операции блокируются сразу.** Как только начался `Shutdown`, `ResolveID`, `ResolveKey`, `Bucket.*`, `RunBatch` и `Ping` возвращают `ErrClientClosed`. Уже открытые `Rows`, `QueryRow`, `BatchResults`, транзакции и `RunBatch` продолжают работу.
+- **Ожидание реального завершения.** Lease удерживается не только на время вызова метода, но и пока результат удерживает соединение: до `Close`/исчерпания `Rows`, до `Scan` у `QueryRow`, до `Close` у `BatchResults`, до `Commit`/`Rollback` транзакции.
+- **Таймаут.** Если `ctx` истёк во время draining, `Shutdown` запускает закрытие пулов в фоновой горутине и возвращает `ctx.Err()` (обычно `context.DeadlineExceeded`). Уже начатые операции не обрываются принудительно: `pgxpool.Close()` дождётся возврата занятых соединений. Если `ctx` истёк во время закрытия пулов, закрытие также продолжается в фоне.
+- **Параллельное закрытие шардов.** `wrapPool.Close()` помечает менеджер закрытым под коротким мьютексом, забирает карту пулов и закрывает пулы в отдельных горутинах. `GetPool()`/`Stats()` во время закрытия не блокируются на мьютексе.
+
+### Что считается in-flight
+
+`InFlight()` возвращает число операций, удерживающих lifecycle-lease:
+
+| Операция | Когда берётся lease | Когда освобождается |
+|---|---|---|
+| `Bucket.Exec` | Перед выполнением запроса | После возврата `Exec`. |
+| `Bucket.Query` | Перед вызовом пула | При `rows.Close()` или когда `rows.Next()` вернул `false` (включая ошибку/конец строк). |
+| `Bucket.QueryRow` | Перед вызовом пула | При вызове `Scan` у результата. |
+| `Bucket.SendBatch` | Перед вызовом пула | При вызове `Close` у `BatchResults`; для `nil`-батча или `nil`-результата — сразу. |
+| `Bucket.Begin`, `Bucket.BeginTx` | Перед `BEGIN` | При `Commit`/`Rollback` возвращённой транзакции (включая callback-варианты `BeginFunc`/`BeginTxFunc`). |
+| `Client.RunBatch` | После проверки аргументов и `ctx`, перед вызовом `build` | После возврата из `RunBatch`, включая ошибки и панику. |
+| `Client.Ping` | Перед запуском параллельной проверки шардов | После завершения проверки всех шардов. |
+
+Особенности:
+
+- Вложенная транзакция (`tx.Begin`) **не** создаёт отдельный lease: её покрывает lease внешней транзакции. Поэтому `InFlight()` не увеличивается.
+- Операции внутри уже открытой транзакции (`tx.Exec`, `tx.Query`, `tx.QueryRow`, `tx.SendBatch`, `tx.Prepare`, `tx.CopyFrom`) не проверяют состояние клиента — транзакция может завершиться во время draining, после чего lease освобождается на `Commit`/`Rollback`.
+- Если `QueryRow` создан, но `Scan` не вызван; `Rows` не закрыты и не исчерпаны; `BatchResults.Close()` не вызван; транзакция не завершена — lease остаётся активным, `InFlight() > 0`, и `Shutdown` будет ждать до таймаута. Это помогает обнаруживать утечки ресурсов.
+
+### Что возвращает `ErrClientClosed` при draining/closed
+
+| API | Поведение |
+|---|---|
+| `ResolveID`, `ResolveKey` | `nil, ErrClientClosed`; маппинг и пул не вызываются. |
+| `Bucket.Exec`, `Bucket.Query`, `Bucket.Begin`, `Bucket.BeginTx` | `ErrClientClosed` (для `Query` — `nil, ErrClientClosed`). |
+| `Bucket.QueryRow` | `pgx.Row`, у которого `Scan` возвращает `ErrClientClosed`. |
+| `Bucket.SendBatch` | `pgx.BatchResults`, у которого `Exec`/`Query`/`QueryRow`/`Close` возвращают `ErrClientClosed`. |
+| `Client.ExecBucket`, `QueryBucket`, `QueryRowBucket`, `SendBatchBucket`, `Begin*`, `ExecPrehasher`, `QueryPrehasher`, `QueryRowPrehasher`, `Begin*Prehasher` | Делегируют в `ResolveID`/`ResolveKey` и возвращают `ErrClientClosed` в соответствующей форме. |
+| `Client.RunBatch` | `ErrClientClosed`; `build` и `consume` не вызываются (проверка `nil`-функций и `ctx.Err()` выполняется раньше). |
+| `Client.Ping` | `ErrClientClosed`; события `OpPing` в `Observer` не создаются. |
+| `Client.Stats` | После начала закрытия возвращает пустую map. |
+| Уже начатая транзакция (`wrapTx`) | Продолжает работать; новые операции через старую ручку `Bucket` отклоняются. |
+
+`ShardFor`, `SchemaFor`, `Buckets`, `Concurrency`, `ReplaceSchema` — это операции над конфигурацией/метаданными, они не ходят в БД и не блокируются жизненным циклом.
+
+### Пример: корректная остановка HTTP-сервиса
+
+Рекомендуемый порядок:
+
+1. Readiness probe начинает возвращать `503`, чтобы балансировщик убрал инстанс из ротации.
+2. `http.Server.Shutdown(ctx)` перестаёт принимать новые запросы и ждёт завершения обработчиков.
+3. `client.Shutdown(ctx)` дожидается оставшихся БД-операций и закрывает пулы.
+4. Процесс завершается.
+
+```go
+func main() {
+    ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+    defer stop()
+
+    startupCtx, cancelStartup := context.WithTimeout(context.Background(), 10*time.Second)
+    client, err := pgxs.New(startupCtx, cfg, pgxs.WithConcurrency(4))
+    cancelStartup()
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    mux := http.NewServeMux()
+    mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+        // Во время draining новый трафик не принимаем.
+        if client.State() != pgxs.StateOpen {
+            http.Error(w, "draining", http.StatusServiceUnavailable)
+            return
+        }
+        pingCtx, cancel := context.WithTimeout(r.Context(), time.Second)
+        defer cancel()
+        if err := client.Ping(pingCtx); err != nil {
+            http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+            return
+        }
+        w.WriteHeader(http.StatusOK)
+    })
+
+    srv := &http.Server{Addr: ":8080", Handler: mux}
+    go func() {
+        if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+            slog.Error("http server", "err", err)
+        }
+    }()
+
+    <-ctx.Done()
+
+    shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+    defer cancel()
+
+    // 1. Сначала останавливаем приём HTTP-трафика и ждём handlers.
+    if err := srv.Shutdown(shutdownCtx); err != nil {
+        slog.Error("http shutdown", "err", err)
+    }
+
+    // 2. Затем завершаем работу с БД.
+    if err := client.Shutdown(shutdownCtx); err != nil {
+        slog.Error("pgxs shutdown",
+            "err", err,
+            "state", client.State().String(),
+            "inflight", client.InFlight(),
+        )
+    }
+}
+```
+
+> Важно: если запустить `client.Shutdown` **параллельно** с `http.Server.Shutdown`, то обработчики, которые ещё живы после начала draining, при новых обращениях к БД получат `ErrClientClosed`. Обычно сначала ждут завершения HTTP-обработчиков, а затем закрывают клиент. Если это невозможно, закладывайте в обработчики корректную обработку `ErrClientClosed`.
+
+Более простой вариант с таймаутом только для клиента:
+
+```go
+shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+defer cancel()
+
+if err := client.Shutdown(shutdownCtx); err != nil {
+    if errors.Is(err, context.DeadlineExceeded) {
+        slog.Error("pgxs drain timeout",
+            "state", client.State().String(),
+            "inflight", client.InFlight(),
+        )
+    }
+}
+```
+
+### `State()` и `InFlight()` в метриках и логах
+
+`State()` и `InFlight()` безопасны для конкурентных вызовов и подходят для readiness probe, метрик и диагностики зависшей остановки:
+
+```go
+// Readiness: принимать трафик только пока клиент открыт.
+func (s *Server) Ready() bool {
+    return s.db.State() == pgxs.StateOpen
+}
+
+// Периодический сбор метрик (например, раз в 5–15 секунд).
+func observeClientLifecycle(client *pgxs.Client) {
+    for _, state := range []pgxs.ClientState{
+        pgxs.StateOpen,
+        pgxs.StateDraining,
+        pgxs.StateClosed,
+    } {
+        v := 0.0
+        if client.State() == state {
+            v = 1
+        }
+        clientStateGauge.WithLabelValues(state.String()).Set(v)
+    }
+    clientInFlightGauge.Set(float64(client.InFlight()))
+}
+```
+
+Полезные сигналы:
+
+- `pgxs_client_state{state="draining"}` держится долго и `pgxs_inflight_operations > 0` — какая-то операция не завершается (чаще всего забыт `rows.Close()`, `BatchResults.Close()` или `tx.Commit/Rollback`).
+- `InFlight()` растёт и не возвращается к нулю — возможна утечка результата `Query`/`QueryRow`/`SendBatch`/транзакции.
+- `Shutdown` вернул `DeadlineExceeded`, а `InFlight() > 0` — смотрите в `Observer`/`pgx`-трассировку, какая операция держит соединение, и ограничивайте её собственным `ctx` с дедлайном.
+
+### Ограничения и рекомендации
+
+- **Закрывайте результаты и транзакции.** `defer rows.Close()`, `defer br.Close()`, `defer tx.Rollback(ctx)` (или используйте `BeginFunc`/`BeginTxFunc`) обязательны, иначе `InFlight()` не уменьшится и `Shutdown` будет ждать до таймаута.
+- **`Shutdown` не отменяет контексты in-flight операций.** Он лишь перестаёт принимать новые операции и ждёт завершения начатых. Чтобы долгий SQL не сорвал shutdown, задавайте дедлайн на уровне запроса/HTTP-обработчика.
+- **Таймаут `Shutdown` не отменяет закрытие пулов.** После `ctx.Err()` закрытие продолжается в фоновой горутине. Принудительный выход процесса может оборвать незавершённые операции.
+- **У клиента только `Shutdown(ctx)`.** Отдельного `Close()` нет: любая остановка должна проходить через `Shutdown` с контекстом, чтобы контролировать таймаут. Если in-flight операции не завершились до дедлайна, `Shutdown` вернёт `ctx.Err()`, а закрытие пулов продолжится в фоне.
+- **После `Shutdown` клиент не переиспользуется.** Создайте новый `pgxs.Client`, если нужно снова работать с БД.
+- **Rejected-операции не попадают в `Observer`.** Во время draining/closed `Observer.StartOperation` не вызывается, так как операция не начинается.
+
+---
+
 ## Транзакции
 
 Опция `WithBatchTx(true)` (по умолчанию) оборачивает каждый батч шарда в `BEGIN…COMMIT`.
@@ -725,3 +980,4 @@ pgxs.WithConcurrency(4)
 - **Имена шардов уникальны.** Дубликаты вызовут ошибку валидации.
 - **Бакеты не переносятся между шардами на лету.** Изменение маппинга требует пересоздания клиента и переливки данных.
 - **Одновременно активных шардов не больше `WithConcurrency`.** При 16 шардах и дефолте 4 — библиотека обработает их в 4 прохода.
+- **Незакрытые `Rows`, `BatchResults` и транзакции удерживают in-flight lease.** `Shutdown(ctx)` будет ждать их завершения до таймаута; всегда закрывайте результаты и завершайте транзакции.

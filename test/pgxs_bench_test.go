@@ -83,7 +83,9 @@ func setupBenchClient(b *testing.B, dsn1, dsn2 string, batchTx bool) (*pgxs.Clie
 		if p2 != nil {
 			p2.Close()
 		}
-		client.Close()
+		if err := client.Shutdown(context.Background()); err != nil {
+			b.Errorf("pgxs shutdown: %v", err)
+		}
 	})
 
 	return client, buckets

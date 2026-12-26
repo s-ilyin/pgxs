@@ -55,6 +55,16 @@ func (c *Client) RunBatch(
 		return err
 	}
 
+	// Lease берётся до build: батч считается in-flight с момента начала
+	// построения и до возврата из RunBatch. Это не даёт Shutdown пропустить
+	// батч, который уже принят клиентом, но ещё не дошёл до пула.
+	// Defer освободит lease и при ошибке, и при панике в build/consume.
+	lease, err := c.acquireLease()
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
+
 	batch := &pgx.Batch{}
 	build(batch)
 

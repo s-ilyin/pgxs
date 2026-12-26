@@ -153,20 +153,3 @@ func TestClient_getPoolByBucket(t *testing.T) {
 		require.Nil(t, pool)
 	})
 }
-
-// --- Тесты Close ---
-
-func TestClient_Close(t *testing.T) {
-	t.Parallel()
-
-	t.Run("closes wrapPool", func(t *testing.T) {
-		t.Parallel()
-		cm := clientMocks(t)
-
-		cm.wrapPoolMock.EXPECT().
-			Close().
-			Once()
-
-		cm.Close()
-	})
-}

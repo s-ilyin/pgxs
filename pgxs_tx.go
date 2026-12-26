@@ -9,12 +9,18 @@ import (
 )
 
 // wrapTx внутренняя реализация pgx.Tx с подстановкой схемы.
+//
+// lease — lifecycle-lease внешней транзакции, полученный в Bucket.Begin/BeginTx.
+// Он удерживается до Commit или Rollback и освобождается ровно один раз.
+// У вложенной транзакции (savepoint) lease == nil: соединение и так удерживается
+// внешней транзакцией, поэтому отдельный in-flight счётчик не нужен.
 type wrapTx struct {
 	tx     pgx.Tx
 	schema string
 	client *Client
 	shard  string
 	bucket BucketID
+	lease  *clientLease
 }
 
 func (t *wrapTx) operationInfo(op Operation) OperationInfo {
@@ -61,6 +67,9 @@ func (t *wrapTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Вложенная транзакция не получает собственный lease: внешняя
+	// транзакция уже учитывается в InFlight и будет освобождена при
+	// Commit/Rollback внешней транзакции.
 	return &wrapTx{
 		tx:     sub,
 		schema: t.schema,
@@ -70,14 +79,19 @@ func (t *wrapTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	}, nil
 }
 
+// Commit завершает транзакцию и освобождает её lifecycle-lease.
+// Defer гарантирует освобождение даже при ошибке или панике внутри pgx.
 func (t *wrapTx) Commit(ctx context.Context) error {
+	defer t.lease.Release()
 	ctx, finish := t.startOperation(ctx, OpCommit)
 	err := t.tx.Commit(ctx)
 	finish(err)
 	return err
 }
 
+// Rollback откатывает транзакцию и освобождает её lifecycle-lease.
 func (t *wrapTx) Rollback(ctx context.Context) error {
+	defer t.lease.Release()
 	ctx, finish := t.startOperation(ctx, OpRollback)
 	err := t.tx.Rollback(ctx)
 	finish(err)
@@ -134,5 +148,7 @@ func (t *wrapTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
 	}
 
 	ctx, finish := t.startOperation(ctx, OpSendBatch)
-	return observeBatchResults(t.tx.SendBatch(ctx, clone), finish)
+	// Lease транзакции уже удерживается до Commit/Rollback, отдельный lease
+	// для результата батча не нужен.
+	return observeBatchResults(t.tx.SendBatch(ctx, clone), finish, nil)
 }
