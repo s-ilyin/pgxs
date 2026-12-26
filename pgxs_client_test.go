@@ -42,6 +42,10 @@ func clientMocks(t *testing.T) *clientMock {
 	cfg := &pgxs.Config{
 		Buckets:      4,
 		SchemaPrefix: "bucket_",
+		Shards: []pgxs.Shard{
+			{Name: "shard_1", DSN: "postgres://localhost:5432/db1"},
+			{Name: "shard_2", DSN: "postgres://localhost:5432/db2"},
+		},
 	}
 	client := pgxs.NewTestClient(*cfg, mappingMock, wrapPoolMock)
 

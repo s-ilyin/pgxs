@@ -17,6 +17,7 @@
 - **Автоматическая подстановка схемы.** В SQL достаточно писать `{schema}`, остальное библиотека подставит сама.
 - **Отвязка от `*Client`.** Массовые функции принимают интерфейс `BatchRunner`, а для репозиториев есть ручка `Bucket` с `pgx`-подобным API.
 - **Без внутренних retry.** Повторные попытки — ответственность вызывающей стороны.
+- **Наблюдаемость.** Хук `Observer` для трассировки, метрик и логов операций pgxs, `WithPoolTracer` для SQL-трассировки pgx, `Ping` и `Stats` для здоровья и статистики пулов.
 
 ---
 
@@ -321,6 +322,7 @@ func (s *UserService) BulkCreate(ctx context.Context, users []User) error {
 | `WithBatchTx(enabled)` | Оборачивать каждый батч в транзакцию. По умолчанию `true`. |
 | `WithSchemaReplacer(fn)` | Кастомная функция подстановки `{schema}`. |
 | `WithPoolOptions(opts...)` | Настройки пула `pgxpool`. |
+| `WithObserver(observer)` | Хук наблюдаемости операций pgxs (трассировка, метрики, логи). |
 
 ### Опции пула
 
@@ -331,6 +333,7 @@ func (s *UserService) BulkCreate(ctx context.Context, users []User) error {
 | `WithPoolMaxConnIdleTime(d)` | Время жизни неактивного соединения. |
 | `WithPoolHealthCheckPeriod(d)` | Интервал проверки здоровья. |
 | `WithPoolMaxConnLifetime(d)` | Максимальное время жизни соединения. |
+| `WithPoolTracer(tracer)` | Устанавливает `pgx.QueryTracer` (включая `BatchTracer`) на соединения пула. |
 
 ---
 
@@ -406,6 +409,189 @@ func (c *Client) BeginTxPrehasherFunc(ctx, key, opts pgx.TxOptions, fn func(pgx.
 Транзакция привязана к одному бакету. Схема подставляется автоматически в `Exec`, `Query`, `QueryRow`, `SendBatch`, `Prepare`, `CopyFrom` и вложенные `Begin`.
 
 Callback-варианты (`BeginFunc`, `BeginTxFunc` и их аналоги на `Client`) коммитят транзакцию, если callback вернул `nil`, и откатывают её при ошибке или панике. Ошибка `Rollback` объединяется с ошибкой callback через `errors.Join`.
+
+### Наблюдаемость и здоровье
+
+```go
+func WithObserver(observer Observer) ClientOption
+func WithPoolTracer(tracer pgx.QueryTracer) PoolOption
+
+type Observer interface {
+    StartOperation(ctx context.Context, info OperationInfo) (context.Context, func(err error))
+}
+
+type ObserverFunc func(ctx context.Context, info OperationInfo) (context.Context, func(err error))
+
+func (c *Client) Ping(ctx context.Context) error
+func (c *Client) Stats() map[string]*pgxpool.Stat
+```
+
+`Ping` параллельно проверяет доступность всех шардов и возвращает объединённую ошибку по шардам (или `nil`). `Stats` возвращает статистику `pgxpool` по каждому шарду. Подробнее — в разделе [Наблюдаемость](#наблюдаемость).
+
+---
+
+## Наблюдаемость
+
+`pgxs` не добавляет в ядро зависимостей на OpenTelemetry, Prometheus или логгеры. Вместо этого есть три уровня наблюдаемости:
+
+| Уровень | Инструмент | Что показывает |
+|---|---|---|
+| Операции pgxs | `WithObserver` | Длительность и ошибки `Exec`/`Query`/`QueryRow`/`SendBatch`, транзакций, массовых батчей `RunBatch` и `Ping`; шард, бакет, схема, размер батча. |
+| SQL и соединения | `WithPoolTracer` / `WithPoolConnConfig` | Низкоуровневые события `pgx`: запросы, батчи, `CopyFrom`, `Prepare`, захват соединения из пула, логи `tracelog`. |
+| Здоровье и пулы | `Ping` / `Stats` | Доступность шардов, занятые/свободные соединения, ожидание захвата, отмены и ошибки пула. |
+
+### `Observer`: операции pgxs
+
+`Observer.StartOperation` вызывается синхронно перед операцией. Он получает контекст и `OperationInfo`, а возвращает контекст для операции (например, со span) и функцию завершения. Функция завершения вызывается **один раз** после операции с ошибкой операции (`nil` при успехе).
+
+```go
+type OperationInfo struct {
+    Operation Operation // тип операции
+    Shard     string    // имя шарда
+    Bucket    BucketID  // ID бакета (для операций бакета и его транзакций)
+    Schema    string    // имя схемы (для операций бакета и его транзакций)
+    BatchSize int       // число запросов в батче (для OpBatch)
+}
+```
+
+Константы операций:
+
+| `Operation` | Где возникает | `Shard` / `Bucket` / `Schema` / `BatchSize` | Когда вызывается `finish` |
+|---|---|---|---|
+| `OpExec` | `Bucket.Exec`, `wrapTx.Exec` | `+` / `+` / `+` / `-` | После выполнения `Exec`. |
+| `OpQuery` | `Bucket.Query`, `wrapTx.Query` | `+` / `+` / `+` / `-` | После возврата `Query` (до обхода строк). |
+| `OpQueryRow` | `Bucket.QueryRow`, `wrapTx.QueryRow` | `+` / `+` / `+` / `-` | При вызове `Scan` у результата (ошибка `Scan` — ошибка операции). |
+| `OpSendBatch` | `Bucket.SendBatch`, `wrapTx.SendBatch` | `+` / `+` / `+` / `-` | При вызове `Close` у `BatchResults`; в ошибку попадает первая ошибка `Exec`/`Query`/`QueryRow`/`Close`. |
+| `OpBegin` | `Bucket.Begin`, вложенный `wrapTx.Begin` | `+` / `+` / `+` / `-` | После выполнения `BEGIN` / savepoint. |
+| `OpBeginTx` | `Bucket.BeginTx` | `+` / `+` / `+` / `-` | После выполнения `BEGIN` с опциями. |
+| `OpCommit` | `wrapTx.Commit` | `+` / `+` / `+` / `-` | После выполнения `COMMIT`. |
+| `OpRollback` | `wrapTx.Rollback` | `+` / `+` / `+` / `-` | После выполнения `ROLLBACK`. |
+| `OpPrepare` | `wrapTx.Prepare` | `+` / `+` / `+` / `-` | После выполнения `Prepare`. |
+| `OpCopyFrom` | `wrapTx.CopyFrom` | `+` / `+` / `+` / `-` | После выполнения `CopyFrom`. |
+| `OpBatch` | `Client.RunBatch` (используется `Exec`, `Query`, `ForEachRow`) | `+` / `-` / `-` / `+` | После завершения батча на шарде, включая захват соединения, транзакцию, `Close` и `Commit`. |
+| `OpPing` | `Client.Ping` | `+` / `-` / `-` / `-` | После `Ping` конкретного шарда. |
+
+Особенности:
+
+- `Observer` должен быть безопасен для одновременных вызовов из нескольких горутин: `Query`/`Exec`/`ForEachRow` обрабатывают шарды параллельно, `Ping` тоже.
+- Если `StartOperation` вернул `nil` вместо контекста или `nil` вместо `finish`, используются исходный контекст и пустая функция завершения.
+- `WithObserver(nil)` отключает хук.
+- Если `RunBatch` паникует внутри `consume`, паника передаётся в `finish` как ошибка и пробрасывается дальше.
+- События создаются для операций с уже разрешённым бакетом/шардом. Ошибки `ResolveID`/`ResolveKey` и маппинга до вызова БД в `Observer` не попадают.
+- `Observer` вызывается синхронно в горячем пути: не делайте в нём тяжёлую работу (сетевые вызовы, блокирующую запись в лог). Используйте буферизованные экспортёры или быстрые счётчики.
+
+#### Пример: логи и метрики
+
+```go
+var opDuration = prometheus.NewHistogramVec(
+    prometheus.HistogramOpts{Name: "pgxs_operation_duration_seconds"},
+    []string{"operation", "shard", "result"},
+)
+
+observer := pgxs.ObserverFunc(func(ctx context.Context, info pgxs.OperationInfo) (context.Context, func(error)) {
+    start := time.Now()
+    return ctx, func(err error) {
+        result := "ok"
+        if err != nil {
+            result = "error"
+            slog.WarnContext(ctx, "pgxs operation failed",
+                "operation", info.Operation,
+                "shard", info.Shard,
+                "bucket", info.Bucket,
+                "schema", info.Schema,
+                "batch_size", info.BatchSize,
+                "error", err,
+            )
+        }
+        opDuration.WithLabelValues(string(info.Operation), info.Shard, result).
+            Observe(time.Since(start).Seconds())
+    }
+})
+
+client, err := pgxs.New(ctx, cfg, pgxs.WithObserver(observer))
+```
+
+#### Пример: OpenTelemetry span
+
+```go
+observer := pgxs.ObserverFunc(func(ctx context.Context, info pgxs.OperationInfo) (context.Context, func(error)) {
+    ctx, span := tracer.Start(ctx, "pgxs."+string(info.Operation),
+        trace.WithAttributes(
+            attribute.String("db.shard", info.Shard),
+            attribute.Int("db.bucket", int(info.Bucket)),
+            attribute.String("db.schema", info.Schema),
+            attribute.Int("pgxs.batch_size", info.BatchSize),
+        ),
+    )
+    return ctx, func(err error) {
+        if err != nil {
+            span.RecordError(err)
+            span.SetStatus(codes.Error, err.Error())
+        }
+        span.End()
+    }
+})
+```
+
+Для `QueryRow` span завершится при `Scan`, для `SendBatch` — при `Close`. Если не вызвать `Scan`/`Close`, операция останется незавершённой.
+
+### `pgx`: SQL-трассировка и логи
+
+Для низкоуровневых событий `pgx` используйте `WithPoolTracer` (или `WithPoolConnConfig` для доступа ко всему `pgxpool.Config`). Трассировщик должен реализовывать `pgx.QueryTracer`; если он также реализует `pgx.BatchTracer`, `CopyFromTracer`, `PrepareTracer` и т. п., `pgx` задействует и их.
+
+```go
+client, err := pgxs.New(ctx, cfg,
+    pgxs.WithObserver(observer),
+    pgxs.WithPoolOptions(
+        pgxs.WithPoolTracer(otelpgxTracer), // реализует pgx.QueryTracer / BatchTracer
+        pgxs.WithPoolMaxConns(20),
+    ),
+)
+```
+
+Логи запросов через встроенный `tracelog`:
+
+```go
+import (
+    "github.com/jackc/pgx/v5/tracelog"
+)
+
+logTracer := &tracelog.TraceLog{
+    Logger: tracelog.LoggerFunc(func(ctx context.Context, level tracelog.LogLevel, msg string, data map[string]any) {
+        slog.InfoContext(ctx, msg, "pgx_level", level.String(), "pgx_data", data)
+    }),
+    LogLevel: tracelog.LogLevelWarn,
+}
+
+client, err := pgxs.New(ctx, cfg,
+    pgxs.WithPoolOptions(pgxs.WithPoolTracer(logTracer)),
+)
+```
+
+`WithPoolTracer` применяется к пулам всех шардов. Для более тонкой настройки (несколько трассировщиков, TLS, параметры соединения) используйте `WithPoolConnConfig(func(cfg *pgxpool.Config) { ... })`.
+
+### Здоровье шардов и статистика пулов
+
+```go
+if err := client.Ping(ctx); err != nil {
+    // один или несколько шардов недоступны; ошибка содержит имена шардов
+}
+
+for shard, st := range client.Stats() {
+    slog.Info("pool stats",
+        "shard", shard,
+        "total", st.TotalConns(),
+        "acquired", st.AcquiredConns(),
+        "idle", st.IdleConns(),
+        "max", st.MaxConns(),
+        "empty_acquires", st.EmptyAcquireCount(),
+        "canceled_acquires", st.CanceledAcquireCount(),
+        "acquire_duration", st.AcquireDuration(),
+    )
+}
+```
+
+`Ping` выполняет проверку всех шардов параллельно и создаёт событие `OpPing` для каждого шарда при подключённом `Observer`.
 
 ---
 

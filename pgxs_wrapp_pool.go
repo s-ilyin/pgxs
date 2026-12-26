@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -75,6 +76,16 @@ func WithPoolMaxConnLifetime(d time.Duration) PoolOption {
 // Это расширенная опция для тонкой настройки (например, TLS, пользовательские параметры).
 func WithPoolConnConfig(fn func(*pgxpool.Config)) PoolOption {
 	return fn
+}
+
+// WithPoolTracer устанавливает pgx-трассировщик запросов и батчей (pgx.QueryTracer;
+// при поддержке pgx.BatchTracer он используется и для батчей).
+// Это низкоуровневая наблюдаемость на уровне SQL/соединения; для операций pgxs
+// используйте WithObserver.
+func WithPoolTracer(tracer pgx.QueryTracer) PoolOption {
+	return func(cfg *pgxpool.Config) {
+		cfg.ConnConfig.Tracer = tracer
+	}
 }
 
 // NewPoolManager создаёт менеджер пулов с заданными опциями.

@@ -13,38 +13,75 @@ type wrapTx struct {
 	tx     pgx.Tx
 	schema string
 	client *Client
+	shard  string
+	bucket BucketID
+}
+
+func (t *wrapTx) operationInfo(op Operation) OperationInfo {
+	return OperationInfo{
+		Operation: op,
+		Shard:     t.shard,
+		Bucket:    t.bucket,
+		Schema:    t.schema,
+	}
+}
+
+func (t *wrapTx) startOperation(ctx context.Context, op Operation) (context.Context, func(error)) {
+	return t.client.startOperation(ctx, t.operationInfo(op))
 }
 
 func (t *wrapTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	sql = t.client.replaceSchema(sql, t.schema)
-	return t.tx.Exec(ctx, sql, args...)
+	ctx, finish := t.startOperation(ctx, OpExec)
+	tag, err := t.tx.Exec(ctx, sql, args...)
+	finish(err)
+	return tag, err
 }
 
 func (t *wrapTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	sql = t.client.replaceSchema(sql, t.schema)
-	return t.tx.Query(ctx, sql, args...)
+	ctx, finish := t.startOperation(ctx, OpQuery)
+	rows, err := t.tx.Query(ctx, sql, args...)
+	finish(err)
+	return rows, err
 }
 
 func (t *wrapTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	sql = t.client.replaceSchema(sql, t.schema)
-	return t.tx.QueryRow(ctx, sql, args...)
+	return t.client.observedQueryRow(ctx, t.operationInfo(OpQueryRow), func(ctx context.Context) pgx.Row {
+		return t.tx.QueryRow(ctx, sql, args...)
+	})
 }
 
 // Begin начинает вложенную транзакцию (savepoint) с той же подстановкой схемы.
 func (t *wrapTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	ctx, finish := t.startOperation(ctx, OpBegin)
 	sub, err := t.tx.Begin(ctx)
+	finish(err)
 	if err != nil {
 		return nil, err
 	}
-	return &wrapTx{tx: sub, schema: t.schema, client: t.client}, nil
+	return &wrapTx{
+		tx:     sub,
+		schema: t.schema,
+		client: t.client,
+		shard:  t.shard,
+		bucket: t.bucket,
+	}, nil
 }
 
 func (t *wrapTx) Commit(ctx context.Context) error {
-	return t.tx.Commit(ctx)
+	ctx, finish := t.startOperation(ctx, OpCommit)
+	err := t.tx.Commit(ctx)
+	finish(err)
+	return err
 }
 
 func (t *wrapTx) Rollback(ctx context.Context) error {
-	return t.tx.Rollback(ctx)
+	ctx, finish := t.startOperation(ctx, OpRollback)
+	err := t.tx.Rollback(ctx)
+	finish(err)
+	return err
 }
 
 func (t *wrapTx) Conn() *pgx.Conn {
@@ -60,7 +97,11 @@ func (t *wrapTx) CopyFrom(ctx context.Context, tableName pgx.Identifier, columnN
 		}
 		tableName = replaced
 	}
-	return t.tx.CopyFrom(ctx, tableName, columnNames, rowSrc)
+
+	ctx, finish := t.startOperation(ctx, OpCopyFrom)
+	n, err := t.tx.CopyFrom(ctx, tableName, columnNames, rowSrc)
+	finish(err)
+	return n, err
 }
 
 func (t *wrapTx) LargeObjects() pgx.LargeObjects {
@@ -70,13 +111,28 @@ func (t *wrapTx) LargeObjects() pgx.LargeObjects {
 // Prepare готовит запрос с подстановкой схемы.
 func (t *wrapTx) Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error) {
 	sql = t.client.replaceSchema(sql, t.schema)
-	return t.tx.Prepare(ctx, name, sql)
+	ctx, finish := t.startOperation(ctx, OpPrepare)
+	sd, err := t.tx.Prepare(ctx, name, sql)
+	finish(err)
+	return sd, err
 }
 
 // SendBatch отправляет батч с подстановкой схемы. Входной батч не модифицируется.
+// При включённом Observer операция завершается при вызове Close у результата.
 func (t *wrapTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
 	if b == nil {
+		if t.client.hasObserver() {
+			_, finish := t.startOperation(ctx, OpSendBatch)
+			finish(errNilBatch)
+		}
 		return &batchResultsWithError{err: errNilBatch}
 	}
-	return t.tx.SendBatch(ctx, cloneBatchWithSchema(b, t.client, t.schema))
+
+	clone := cloneBatchWithSchema(b, t.client, t.schema)
+	if !t.client.hasObserver() {
+		return t.tx.SendBatch(ctx, clone)
+	}
+
+	ctx, finish := t.startOperation(ctx, OpSendBatch)
+	return observeBatchResults(t.tx.SendBatch(ctx, clone), finish)
 }

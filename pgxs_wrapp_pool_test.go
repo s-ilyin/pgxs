@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/s-ilyin/pgxs"
 	"github.com/stretchr/testify/require"
@@ -93,7 +94,25 @@ func TestPoolOptions(t *testing.T) {
 		require.True(t, called)
 		require.Equal(t, int32(99), cfg.MaxConns)
 	})
+
+	t.Run("WithPoolTracer sets pgx tracer", func(t *testing.T) {
+		t.Parallel()
+		cfg, err := pgxpool.ParseConfig("postgres://localhost:5432/db")
+		require.NoError(t, err)
+
+		tracer := &poolTestTracer{}
+		pgxs.WithPoolTracer(tracer)(cfg)
+		require.Same(t, tracer, cfg.ConnConfig.Tracer)
+	})
 }
+
+type poolTestTracer struct{}
+
+func (t *poolTestTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (t *poolTestTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // --- Тесты newPool (требуют реальную БД) ---
 

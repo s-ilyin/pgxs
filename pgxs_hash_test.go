@@ -27,3 +27,10 @@ func TestHashKey(t *testing.T) {
 		})
 	}
 }
+
+func TestHashKey_ZeroBuckets(t *testing.T) {
+	require.NotPanics(t, func() {
+		require.Equal(t, uint(0), pgxs.HashKey([]byte("user"), 0))
+	})
+	require.Equal(t, pgxs.BucketID(0), pgxs.BucketIdFromHash([]byte("user"), 0))
+}

@@ -16,19 +16,21 @@ import (
 type Bucket struct {
 	client *Client
 	id     BucketID
+	shard  string
 	schema string
 	pool   Pool
 }
 
 // ResolveID возвращает ручку для бакета с указанным ID.
 func (c *Client) ResolveID(id BucketID) (*Bucket, error) {
-	pool, schema, err := c.getPoolByBucket(id)
+	shard, schema, pool, err := c.bucketTarget(id)
 	if err != nil {
 		return nil, err
 	}
 	return &Bucket{
 		client: c,
 		id:     id,
+		shard:  shard,
 		schema: schema,
 		pool:   pool,
 	}, nil
@@ -53,46 +55,104 @@ func (b *Bucket) Schema() string {
 	return b.schema
 }
 
+func (b *Bucket) operationInfo(op Operation) OperationInfo {
+	return OperationInfo{
+		Operation: op,
+		Shard:     b.shard,
+		Bucket:    b.id,
+		Schema:    b.schema,
+	}
+}
+
+func (b *Bucket) startOperation(ctx context.Context, op Operation) (context.Context, func(error)) {
+	return b.client.startOperation(ctx, b.operationInfo(op))
+}
+
 // Exec выполняет запрос в бакете с подстановкой схемы.
 func (b *Bucket) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	return b.pool.Exec(ctx, b.client.replaceSchema(sql, b.schema), args...)
+	sql = b.client.replaceSchema(sql, b.schema)
+	if !b.client.hasObserver() {
+		return b.pool.Exec(ctx, sql, args...)
+	}
+
+	ctx, finish := b.startOperation(ctx, OpExec)
+	tag, err := b.pool.Exec(ctx, sql, args...)
+	finish(err)
+	return tag, err
 }
 
 // Query выполняет запрос в бакете с подстановкой схемы.
 func (b *Bucket) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return b.pool.Query(ctx, b.client.replaceSchema(sql, b.schema), args...)
+	sql = b.client.replaceSchema(sql, b.schema)
+	if !b.client.hasObserver() {
+		return b.pool.Query(ctx, sql, args...)
+	}
+
+	ctx, finish := b.startOperation(ctx, OpQuery)
+	rows, err := b.pool.Query(ctx, sql, args...)
+	finish(err)
+	return rows, err
 }
 
 // QueryRow выполняет запрос одной строки в бакете с подстановкой схемы.
+// При включённом Observer операция завершается при вызове Scan у результата.
 func (b *Bucket) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return b.pool.QueryRow(ctx, b.client.replaceSchema(sql, b.schema), args...)
+	sql = b.client.replaceSchema(sql, b.schema)
+	return b.client.observedQueryRow(ctx, b.operationInfo(OpQueryRow), func(ctx context.Context) pgx.Row {
+		return b.pool.QueryRow(ctx, sql, args...)
+	})
 }
 
 // SendBatch отправляет батч в бакет. Входной батч не модифицируется.
+// При включённом Observer операция завершается при вызове Close у результата.
 func (b *Bucket) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if batch == nil {
+		if b.client.hasObserver() {
+			_, finish := b.startOperation(ctx, OpSendBatch)
+			finish(errNilBatch)
+		}
 		return &batchResultsWithError{err: errNilBatch}
 	}
+
 	clone := cloneBatchWithSchema(batch, b.client, b.schema)
-	return b.pool.SendBatch(ctx, clone)
+	if !b.client.hasObserver() {
+		return b.pool.SendBatch(ctx, clone)
+	}
+
+	ctx, finish := b.startOperation(ctx, OpSendBatch)
+	return observeBatchResults(b.pool.SendBatch(ctx, clone), finish)
 }
 
 // Begin начинает транзакцию в бакете. Схема подставляется во все запросы транзакции.
 func (b *Bucket) Begin(ctx context.Context) (pgx.Tx, error) {
+	ctx, finish := b.startOperation(ctx, OpBegin)
 	tx, err := b.pool.Begin(ctx)
+	finish(err)
 	if err != nil {
 		return nil, err
 	}
-	return &wrapTx{tx: tx, schema: b.schema, client: b.client}, nil
+	return b.wrapTx(tx), nil
 }
 
 // BeginTx начинает транзакцию с опциями в бакете.
 func (b *Bucket) BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pgx.Tx, error) {
+	ctx, finish := b.startOperation(ctx, OpBeginTx)
 	tx, err := b.pool.BeginTx(ctx, txOptions)
+	finish(err)
 	if err != nil {
 		return nil, err
 	}
-	return &wrapTx{tx: tx, schema: b.schema, client: b.client}, nil
+	return b.wrapTx(tx), nil
+}
+
+func (b *Bucket) wrapTx(tx pgx.Tx) pgx.Tx {
+	return &wrapTx{
+		tx:     tx,
+		schema: b.schema,
+		client: b.client,
+		shard:  b.shard,
+		bucket: b.id,
+	}
 }
 
 // cloneBatchWithSchema создаёт копию батча с подставленной схемой.

@@ -35,7 +35,7 @@ func TestClient_RunBatch(t *testing.T) {
 			})).
 			Return(cm.pgxBatchResultMock)
 		cm.pgxBatchResultMock.EXPECT().Exec().Return(pgconn.NewCommandTag("SELECT 1"), nil).Once()
-		cm.pgxBatchResultMock.EXPECT().Close().Return(nil).Times(2)
+		cm.pgxBatchResultMock.EXPECT().Close().Return(nil).Once()
 		cm.pgxTxMock.EXPECT().Commit(mock.Anything).Return(nil)
 		cm.pgxTxMock.EXPECT().Rollback(mock.Anything).Return(nil)
 		cm.connMock.EXPECT().Release()
@@ -59,7 +59,7 @@ func TestClient_RunBatch(t *testing.T) {
 		cm.connMock.EXPECT().
 			SendBatch(mock.Anything, mock.Anything).
 			Return(cm.pgxBatchResultMock)
-		cm.pgxBatchResultMock.EXPECT().Close().Return(nil).Times(2)
+		cm.pgxBatchResultMock.EXPECT().Close().Return(nil).Once()
 		cm.connMock.EXPECT().Release()
 
 		err := cm.RunBatch(t.Context(), "shard_1", newBatch,
@@ -131,6 +131,33 @@ func TestClient_RunBatch(t *testing.T) {
 		require.ErrorIs(t, err, assert.AnError)
 	})
 
+	t.Run("rollback uses non-canceled context after callback cancels ctx", func(t *testing.T) {
+		t.Parallel()
+		cm := clientMocks(t)
+		cm.setBatchTx(true)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.poolMock.EXPECT().Acquire(mock.Anything).Return(cm.connMock, nil)
+		cm.connMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil)
+		cm.pgxTxMock.EXPECT().SendBatch(mock.Anything, mock.Anything).Return(cm.pgxBatchResultMock)
+		cm.pgxBatchResultMock.EXPECT().Close().Return(nil).Once()
+		cm.pgxTxMock.EXPECT().
+			Rollback(mock.MatchedBy(func(rbCtx context.Context) bool {
+				return rbCtx.Err() == nil
+			})).
+			Return(nil)
+		cm.connMock.EXPECT().Release()
+
+		err := cm.RunBatch(ctx, "shard_1", newBatch,
+			func(br pgx.BatchResults, batchLen int) error {
+				cancel()
+				return assert.AnError
+			})
+		require.ErrorIs(t, err, assert.AnError)
+	})
+
 	t.Run("batch close error", func(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
@@ -141,7 +168,6 @@ func TestClient_RunBatch(t *testing.T) {
 		cm.connMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil)
 		cm.pgxTxMock.EXPECT().SendBatch(mock.Anything, mock.Anything).Return(cm.pgxBatchResultMock)
 		cm.pgxBatchResultMock.EXPECT().Close().Return(assert.AnError).Once()
-		cm.pgxBatchResultMock.EXPECT().Close().Return(nil).Once()
 		cm.pgxTxMock.EXPECT().Rollback(mock.Anything).Return(nil)
 		cm.connMock.EXPECT().Release()
 
@@ -159,7 +185,7 @@ func TestClient_RunBatch(t *testing.T) {
 		cm.poolMock.EXPECT().Acquire(mock.Anything).Return(cm.connMock, nil)
 		cm.connMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil)
 		cm.pgxTxMock.EXPECT().SendBatch(mock.Anything, mock.Anything).Return(cm.pgxBatchResultMock)
-		cm.pgxBatchResultMock.EXPECT().Close().Return(nil).Times(2)
+		cm.pgxBatchResultMock.EXPECT().Close().Return(nil).Once()
 		cm.pgxTxMock.EXPECT().Commit(mock.Anything).Return(assert.AnError)
 		cm.pgxTxMock.EXPECT().Rollback(mock.Anything).Return(nil)
 		cm.connMock.EXPECT().Release()

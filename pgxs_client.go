@@ -27,6 +27,7 @@ type Client struct {
 	concurrency    int
 	batchTx        bool
 	schemaNames    []string
+	observer       Observer
 }
 
 // ClientOption – функциональная опция для клиента.
@@ -136,12 +137,20 @@ func (c *Client) replaceSchema(sql, schema string) string {
 	return strings.ReplaceAll(sql, BucketPattern, schema)
 }
 
-func (c *Client) getPoolByBucket(bucketID BucketID) (Pool, string, error) {
-	shard, schema, err := c.resolve(bucketID)
+func (c *Client) bucketTarget(bucketID BucketID) (shard, schema string, pool Pool, err error) {
+	shard, schema, err = c.resolve(bucketID)
 	if err != nil {
-		return nil, "", err
+		return "", "", nil, err
 	}
-	pool, err := c.wrapPool.GetPool(shard)
+	pool, err = c.wrapPool.GetPool(shard)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return shard, schema, pool, nil
+}
+
+func (c *Client) getPoolByBucket(bucketID BucketID) (Pool, string, error) {
+	_, schema, pool, err := c.bucketTarget(bucketID)
 	if err != nil {
 		return nil, "", err
 	}

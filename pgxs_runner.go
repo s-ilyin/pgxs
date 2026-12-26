@@ -44,7 +44,7 @@ func (c *Client) RunBatch(
 	shard string,
 	build func(*pgx.Batch),
 	consume func(br pgx.BatchResults, batchLen int) error,
-) error {
+) (retErr error) {
 	if build == nil {
 		return errors.New("build func is nil")
 	}
@@ -54,6 +54,22 @@ func (c *Client) RunBatch(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+
+	batch := &pgx.Batch{}
+	build(batch)
+
+	ctx, finish := c.startOperation(ctx, OperationInfo{
+		Operation: OpBatch,
+		Shard:     shard,
+		BatchSize: batch.Len(),
+	})
+	defer func() {
+		if p := recover(); p != nil {
+			finish(fmt.Errorf("panic in batch on shard %s: %v", shard, p))
+			panic(p)
+		}
+		finish(retErr)
+	}()
 
 	pool, err := c.wrapPool.GetPool(shard)
 	if err != nil {
@@ -72,11 +88,10 @@ func (c *Client) RunBatch(
 		if err != nil {
 			return fmt.Errorf("begin tx on shard %s: %w", shard, err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+		}()
 	}
-
-	batch := &pgx.Batch{}
-	build(batch)
 
 	var br pgx.BatchResults
 	if tx != nil {
@@ -84,11 +99,17 @@ func (c *Client) RunBatch(
 	} else {
 		br = conn.SendBatch(ctx, batch)
 	}
-	defer br.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = br.Close()
+		}
+	}()
 
 	if err := consume(br, batch.Len()); err != nil {
 		return err
 	}
+	closed = true
 	if err := br.Close(); err != nil {
 		return fmt.Errorf("batch close on shard %s: %w", shard, err)
 	}
