@@ -16,7 +16,9 @@ import (
 // Все собранные значения возвращаются в одном слайсе.
 //
 // Все шарды обрабатываются параллельно с ограничением через db.Concurrency().
-// Возвращает собранные результаты и объединённую ошибку по всем шардам.
+// При ошибке хотя бы одного шарда возвращает nil и *MultiShardError с
+// *ShardError для каждого упавшего шарда; errors.Is/As работают по всем
+// шардам, а Shards() позволяет разобрать ошибки пошардово для retry.
 // Транзакции используются атомарно на уровне шарда, если у BatchRunner включён batchTx.
 //
 // Повторные попытки (retry) библиотека не выполняет — это ответственность вызывающей стороны.
@@ -67,7 +69,7 @@ func Query[T any, R any](
 
 	var (
 		mu     sync.Mutex
-		errs   []error
+		errs   []*ShardError
 		result []R
 	)
 
@@ -114,7 +116,7 @@ func Query[T any, R any](
 
 			if shardErr != nil {
 				mu.Lock()
-				errs = append(errs, fmt.Errorf("shard %s: %w", shard, shardErr))
+				errs = append(errs, newShardError(shard, shardErr))
 				mu.Unlock()
 				return nil // не прерываем errgroup — другие шарды продолжают работу
 			}
@@ -129,7 +131,7 @@ func Query[T any, R any](
 	_ = eg.Wait()
 
 	if len(errs) > 0 {
-		return nil, errors.Join(errs...)
+		return nil, newMultiShardError(errs)
 	}
 	return result, nil
 }

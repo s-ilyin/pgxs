@@ -893,6 +893,13 @@ func TestClient_Ping(t *testing.T) {
 		require.True(t, strings.Contains(err.Error(), "shard_1"))
 		require.True(t, strings.Contains(err.Error(), "shard_2"))
 
+		var multi *pgxs.MultiShardError
+		require.ErrorAs(t, err, &multi)
+		shards := multi.Shards()
+		require.Len(t, shards, 2)
+		require.ErrorIs(t, shards["shard_1"], pingErr)
+		require.ErrorIs(t, shards["shard_2"], poolErr)
+
 		events := o.snapshot()
 		require.Len(t, events, 2)
 		byShard := make(map[string]observedEvent, len(events))
@@ -920,6 +927,11 @@ func TestClient_Ping(t *testing.T) {
 
 		err := cm.Ping(t.Context())
 		require.ErrorIs(t, err, pingErr)
+
+		var multi *pgxs.MultiShardError
+		require.ErrorAs(t, err, &multi)
+		require.Len(t, multi.Shards(), 1)
+		require.ErrorIs(t, multi.Shards()["shard_1"], pingErr)
 
 		events := o.snapshot()
 		require.Len(t, events, 2)

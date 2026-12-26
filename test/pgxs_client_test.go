@@ -336,6 +336,20 @@ func Test_Query_InvalidSQL(t *testing.T) {
 			// Ошибка должна вернуться (валидный парсинг SQL не пройдёт).
 			require.Error(t, err)
 
+			// Ошибка синтаксиса должна быть структурирована по шардам и
+			// классифицироваться как постоянная (42601, syntax_error).
+			var multi *pgxs.MultiShardError
+			require.ErrorAs(t, err, &multi)
+			require.NotEmpty(t, multi.Shards())
+			for _, shardErr := range multi.Shards() {
+				require.Equal(t, "42601", pgxs.SQLState(shardErr))
+				require.Equal(t, pgxs.ErrorKindPermanent, pgxs.ClassifyError(shardErr))
+				require.False(t, pgxs.IsRetryable(shardErr))
+			}
+			require.Equal(t, "42601", pgxs.SQLState(err))
+			require.Equal(t, pgxs.ErrorKindPermanent, pgxs.ClassifyError(err))
+			require.False(t, pgxs.IsRetryable(err))
+
 			// queryCalls должен равняться числу элементов:
 			// по одному вызову callback'а на элемент, без внутренних повторов.
 			require.Equal(t, len(users), queryCalls,

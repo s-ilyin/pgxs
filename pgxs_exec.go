@@ -25,15 +25,22 @@ func (e ExecResult) Err() error {
 // BatchResults — карта результатов по шардам с методом Err().
 type BatchResults map[string]BatchResult
 
-// Err возвращает объединённую ошибку, если хотя бы один шард завершился с ошибкой.
+// Err возвращает *MultiShardError с ошибками всех упавших шардов.
+// Ошибки отсортированы по имени шарда; errors.Is и errors.As работают по
+// каждому шарду, а MultiShardError.Shards() позволяет получить map
+// "имя шарда -> ошибка" для пошардового разбора и retry.
 func (br BatchResults) Err() error {
-	var err error
-	for k := range br {
-		if br[k].Err != nil {
-			err = errors.Join(err, br[k].Err)
+	if len(br) == 0 {
+		return nil
+	}
+
+	errs := make([]*ShardError, 0, len(br))
+	for shard, result := range br {
+		if result.Err != nil {
+			errs = append(errs, newShardError(shard, result.Err))
 		}
 	}
-	return err
+	return newMultiShardError(errs)
 }
 
 // BatchResult результат батча на одном шарде.
@@ -47,7 +54,10 @@ type BatchResult struct {
 // Запросы группируются по шардам и отправляются пакетами (batch).
 // Автоматически подставляется {schema} на основе bucketID элемента.
 // Все шарды обрабатываются параллельно с ограничением через db.Concurrency().
-// Возвращает результат и объединённую ошибку по всем шардам.
+// Возвращает результат и ошибку по всем шардам: *MultiShardError с *ShardError
+// для каждого упавшего шарда (или nil, если ошибок нет). Даже при ошибке
+// result содержит частичные данные успешных шардов и ошибки по неуспешным в
+// BatchResults.
 //
 // Повторные попытки (retry) библиотека не выполняет — это ответственность вызывающей стороны.
 func Exec[T any](

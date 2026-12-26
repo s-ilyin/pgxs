@@ -2,7 +2,6 @@ package pgxs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 
@@ -203,7 +202,8 @@ func (r *observedBatchRow) Scan(dest ...any) error {
 }
 
 // Ping проверяет доступность всех шардов параллельно.
-// Возвращает nil, если все шарды ответили, иначе объединённую ошибку по шардам.
+// Возвращает nil, если все шарды ответили, иначе *MultiShardError с
+// *ShardError для каждого недоступного шарда.
 // Для каждого шарда создаётся операция OpPing в Observer.
 func (c *Client) Ping(ctx context.Context) error {
 	// Ping — единая in-flight операция на всё время параллельной проверки
@@ -217,7 +217,7 @@ func (c *Client) Ping(ctx context.Context) error {
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex
-		errs []error
+		errs []*ShardError
 	)
 
 	for _, shard := range c.config.Shards {
@@ -230,24 +230,26 @@ func (c *Client) Ping(ctx context.Context) error {
 				Shard:     shard.Name,
 			})
 
-			var err error
+			var shardErr *ShardError
 			pool, getErr := c.wrapPool.GetPool(shard.Name)
 			if getErr != nil {
-				err = fmt.Errorf("get pool for shard %s: %w", shard.Name, getErr)
+				shardErr = newShardError(shard.Name, fmt.Errorf("get pool: %w", getErr))
 			} else if pingErr := pool.Ping(sctx); pingErr != nil {
-				err = fmt.Errorf("ping shard %s: %w", shard.Name, pingErr)
+				shardErr = newShardError(shard.Name, fmt.Errorf("ping: %w", pingErr))
 			}
 
-			finish(err)
-
-			if err != nil {
-				mu.Lock()
-				errs = append(errs, err)
-				mu.Unlock()
+			if shardErr == nil {
+				finish(nil)
+				return
 			}
+
+			finish(shardErr)
+			mu.Lock()
+			errs = append(errs, shardErr)
+			mu.Unlock()
 		}(shard)
 	}
 
 	wg.Wait()
-	return errors.Join(errs...)
+	return newMultiShardError(errs)
 }

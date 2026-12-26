@@ -17,6 +17,7 @@
 - **Автоматическая подстановка схемы.** В SQL достаточно писать `{schema}`, остальное библиотека подставит сама.
 - **Отвязка от `*Client`.** Массовые функции принимают интерфейс `BatchRunner`, а для репозиториев есть ручка `Bucket` с `pgx`-подобным API.
 - **Без внутренних retry.** Повторные попытки — ответственность вызывающей стороны.
+- **Классификация и структурированные ошибки.** `ErrorKind`, `ClassifyError`, `IsRetryable` и `SQLState` помогают безопасно решать, какие ошибки можно повторять, а `ShardError`/`MultiShardError` сохраняют ошибки по каждому шарду без парсинга текста.
 - **Наблюдаемость.** Хук `Observer` для трассировки, метрик и логов операций pgxs, `WithPoolTracer` для SQL-трассировки pgx, `Ping` и `Stats` для здоровья и статистики пулов.
 - **Жизненный цикл и graceful shutdown.** Состояния `open → draining → closed`, идемпотентный `Shutdown(ctx)` с ожиданием in-flight операций и таймаутом, `State()` и `InFlight()` для readiness probe и метрик.
 
@@ -379,9 +380,11 @@ func ForEachRow[R any](
 ) ([]R, error)
 ```
 
-`Exec` возвращает и `*ExecResult` (детали по шардам: `BatchResults`, `RowsAffected`, `Total`), и объединённую ошибку по шардам. Даже при ошибке результат содержит частичные данные успешных шардов и ошибки по неуспешным в `BatchResults`.
+`Exec` возвращает и `*ExecResult` (детали по шардам: `BatchResults`, `RowsAffected`, `Total`), и `*MultiShardError` по всем упавшим шардам. Даже при ошибке результат содержит частичные данные успешных шардов и ошибки по неуспешным в `BatchResults`.
 
-`Query` и `ForEachRow` при ошибке хотя бы одного шарда возвращают `nil` и объединённую ошибку.
+`Query` и `ForEachRow` при ошибке хотя бы одного шарда возвращают `nil` и `*MultiShardError`.
+
+`MultiShardError` содержит по одному `*ShardError` на каждый упавший шард. `errors.Is`/`errors.As` работают по всем шардам, а `Shards()` возвращает map `имя шарда -> ошибка` для пошардового разбора и retry. В `ExecResult.BatchResults[shard].Err` хранится исходная ошибка шарда; `result.Err()` и `BatchResults.Err()` оборачивают её в `*ShardError` с именем шарда.
 
 ### Ручка бакета
 
@@ -437,7 +440,7 @@ func (c *Client) Ping(ctx context.Context) error
 func (c *Client) Stats() map[string]*pgxpool.Stat
 ```
 
-`Ping` параллельно проверяет доступность всех шардов и возвращает объединённую ошибку по шардам (или `nil`). `Stats` возвращает статистику `pgxpool` по каждому шарду. Подробнее — в разделе [Наблюдаемость](#наблюдаемость).
+`Ping` параллельно проверяет доступность всех шардов и возвращает `*MultiShardError` с `*ShardError` по каждому недоступному шарду (или `nil`). `Stats` возвращает статистику `pgxpool` по каждому шарду. Подробнее — в разделе [Наблюдаемость](#наблюдаемость).
 
 ### Методы жизненного цикла
 
@@ -460,6 +463,45 @@ func (c *Client) InFlight() int
 ```
 
 `Shutdown(ctx)` переводит клиент в `StateDraining`, дожидается завершения in-flight операций, затем параллельно закрывает пулы всех шардов и переводит клиент в `StateClosed`. Метод идемпотентен. Для остановки клиента используйте `Shutdown(ctx)`. Подробнее — в разделе [Жизненный цикл и graceful shutdown](#жизненный-цикл-и-graceful-shutdown).
+
+### Классификация ошибок
+
+```go
+type ErrorKind int
+
+const (
+    ErrorKindNone ErrorKind = iota
+    ErrorKindRetryable
+    ErrorKindAmbiguous
+    ErrorKindPermanent
+    ErrorKindCanceled
+    ErrorKindTimeout
+    ErrorKindUnknown
+)
+
+func (k ErrorKind) String() string
+func ClassifyError(err error) ErrorKind
+func IsRetryable(err error) bool
+func SQLState(err error) string
+
+type ShardError struct {
+    Shard string
+    Err   error
+}
+
+func (e *ShardError) Error() string
+func (e *ShardError) Unwrap() error
+
+type MultiShardError struct {
+    Errs []*ShardError
+}
+
+func (e *MultiShardError) Error() string
+func (e *MultiShardError) Unwrap() []error
+func (e *MultiShardError) Shards() map[string]error
+```
+
+Классификация не выполняет retry — она только помогает вызывающему коду принять решение. `Query`, `ForEachRow`, `Ping`, `ExecResult.Err()` и `BatchResults.Err()` возвращают `*MultiShardError` при ошибке хотя бы одного шарда. Подробнее — в разделе [Классификация ошибок и retry](#классификация-ошибок-и-retry).
 
 ---
 
@@ -607,7 +649,8 @@ client, err := pgxs.New(ctx, cfg,
 
 ```go
 if err := client.Ping(ctx); err != nil {
-    // один или несколько шардов недоступны; ошибка содержит имена шардов
+    // один или несколько шардов недоступны; *MultiShardError содержит
+    // ошибку по каждому шарду (multi.Shards())
 }
 
 for shard, st := range client.Stats() {
@@ -878,11 +921,125 @@ per_shard_n ≥ 500  → WithBatchTx(true)
 
 ---
 
-## Retry
+## Классификация ошибок и retry
 
-Библиотека **не выполняет retry автоматически**. Повторные попытки (например, на `40001`, `40P01`, обрывах соединения или `57014`) должен реализовать вызывающий код.
+Библиотека **не выполняет retry автоматически**. Повторные попытки должен реализовать вызывающий код, но `pgxs` предоставляет классификатор, чтобы не писать в каждом сервисе собственную таблицу SQLSTATE-кодов и не парсить текст ошибок.
 
-Если вызывающая сторона повторяет `Exec`/`Query`/`ForEachRow`, операции должны быть идемпотентными:
+### Категории ошибок (`ErrorKind`)
+
+| `ErrorKind` | Что означает | Примеры | Что делать |
+|---|---|---|---|
+| `ErrorKindRetryable` | Временная ошибка; повтор безопасен по классификации | `40001`, `40P01`, `55P03`, `57P01`, `57P02`, `57P03`, `53300`, `SafeToRetry == true` | Повторить с backoff и новым контекстом |
+| `ErrorKindAmbiguous` | Исход операции неизвестен: запрос мог выполниться | `40003`, класс `08`, сетевой обрыв без `SafeToRetry` | Повторять только идемпотентную операцию |
+| `ErrorKindPermanent` | Детерминированная ошибка данных/схемы/доступа | `22xxx`, `23xxx`, `25xxx`, `28xxx`, `3Fxxx`, `42xxx`, `P0xxx`, `58xxx`, `XXxxx` | Не повторять |
+| `ErrorKindCanceled` | Отмена контекста или закрытие клиента | `context.Canceled`, `ErrClientClosed` | Не повторять с тем же контекстом/клиентом |
+| `ErrorKindTimeout` | Истёк дедлайн или сработал timeout | `context.DeadlineExceeded`, `57014`, `net.Error.Timeout()` | Решает вызывающий; нужен новый дедлайн |
+| `ErrorKindUnknown` | Ошибка не распознана | неизвестный SQLSTATE или произвольная ошибка | По умолчанию не повторять |
+| `ErrorKindNone` | Ошибки нет (`nil`) | — | — |
+
+`IsRetryable(err)` возвращает `true` только для `ErrorKindRetryable`. Он не проверяет идемпотентность операции: для `ErrorKindAmbiguous` и даже для `ErrorKindRetryable` после отправки запроса повтор неидемпотентной операции может создать дубликат.
+
+### Ошибки шардов (`ShardError`, `MultiShardError`)
+
+Массовые операции (`Query`, `ForEachRow`, `Ping`, `ExecResult.Err()`, `BatchResults.Err()`) возвращают `*MultiShardError`:
+
+- каждый упавший шард представлен отдельным `*ShardError` с именем шарда и исходной ошибкой;
+- `errors.Is`/`errors.As` работают по всем шардам через `Unwrap() []error`;
+- `Errs` и текст ошибки отсортированы по имени шарда, поэтому результат детерминирован;
+- `Shards()` возвращает копию map `имя шарда -> ошибка` без успешных шардов;
+- `ClassifyError` обходит все шарды, поэтому `IsRetryable(err)` на верхнем уровне консервативен: он вернёт `false`, если хотя бы один шард упал с постоянной, неоднозначной, отменённой или timeout-ошибкой.
+
+Извлечь ошибки по шардам и классифицировать их отдельно:
+
+```go
+var multi *pgxs.MultiShardError
+if errors.As(err, &multi) {
+    for shard, shardErr := range multi.Shards() {
+        slog.Warn("shard failed",
+            "shard", shard,
+            "kind", pgxs.ClassifyError(shardErr).String(),
+            "err", shardErr,
+        )
+    }
+}
+```
+
+В `Exec` по-прежнему доступен частичный результат: `result.BatchResults[shard]` содержит `CommandTags` и исходную ошибку шарда в `Err`, а `result.BatchResults` — результат по каждому шарду, включая успешные.
+
+### Как классифицируется составная ошибка
+
+`ClassifyError` обходит всю цепочку `Unwrap()` и все ветки `errors.Join` и `MultiShardError`, включая вложенные. Для составной ошибки выбирается наиболее консервативная категория:
+
+```text
+Permanent > Canceled > Ambiguous > Timeout > Unknown > Retryable
+```
+
+Например:
+
+- `errors.Join(40001, 23505)` → `ErrorKindPermanent`;
+- `MultiShardError` с `40001` на `shard_1` и `23505` на `shard_2` → `ErrorKindPermanent`;
+- `MultiShardError` с `40001` на обоих шардах → `ErrorKindRetryable`;
+- `errors.Join(40001, 40003)` → `ErrorKindAmbiguous`;
+- `errors.Join(40001, context.Canceled)` → `ErrorKindCanceled`;
+- `errors.Join(40001, неизвестная ошибка)` → `ErrorKindUnknown` (безопаснее не повторять).
+
+Причина в том, что `errors.As` по `errors.Join` находит только первое совпадение, а классификатор разбирает ветки отдельно, чтобы не пропустить постоянную ошибку или отмену. Для `MultiShardError` это означает, что верхнеуровневый `IsRetryable` безопасен только как консервативная оценка «можно ли повторять всё целиком»; для точечного retry используйте `multi.Shards()`.
+
+### `SafeToRetry`
+
+`pgconn.SafeToRetry(err)` проверяет marker-интерфейс `SafeToRetry() bool` в цепочке ошибок. `true` означает, что ошибка **гарантированно произошла до отправки данных на сервер** — запрос точно не выполнялся.
+
+- `true` → `ErrorKindRetryable` (запрос не отправлялся);
+- `false` у `*pgconn.PgError` с `40001`/`40P01` не мешает классифицировать ошибку как `Retryable`: сервер явно сообщил о конфликте;
+- `false` у сетевой ошибки после отправки запроса → `ErrorKindAmbiguous`;
+- `SafeToRetry == true` у `context.Canceled`/`ErrClientClosed` не делает операцию retryable: отмена/закрытый клиент имеют приоритет.
+
+### `57014` и `55P03`
+
+- `57014` (`query_canceled`) может означать как отмену контекста, так и `statement_timeout`. По умолчанию классифицируется как `ErrorKindTimeout`, то есть не является автоматически retryable. Повторять запрос после `statement_timeout` можно только осознанно, с новым дедлайном и с учётом идемпотентности.
+- `55P03` (`lock_not_available`) считается временной ошибкой, но политика повтора зависит от приложения и используемых блокировок.
+
+### Пример retry-цикла
+
+Retry-цикл остаётся в прикладном коде. Важно: проверять `ctx.Err()` и `ErrClientClosed` до повтора, использовать backoff с jitter и не повторять неидемпотентные операции при `ErrorKindAmbiguous`.
+
+```go
+func retry(ctx context.Context, attempts int, op func(context.Context) error) error {
+    var err error
+    for attempt := 0; attempt < attempts; attempt++ {
+        if attempt > 0 {
+            delay := time.Duration(1<<uint(attempt-1)) * 100 * time.Millisecond
+            select {
+            case <-ctx.Done():
+                return ctx.Err()
+            case <-time.After(delay):
+            }
+        }
+
+        err = op(ctx)
+        if err == nil {
+            return nil
+        }
+        if ctx.Err() != nil || errors.Is(err, pgxs.ErrClientClosed) {
+            return err
+        }
+
+        switch pgxs.ClassifyError(err) {
+        case pgxs.ErrorKindRetryable:
+            // Можно повторить.
+        case pgxs.ErrorKindAmbiguous:
+            // Повторяем только идемпотентную операцию.
+            // Если op неидемпотентна — верните ошибку.
+            return err
+        default:
+            return err
+        }
+    }
+    return err
+}
+```
+
+Пример идемпотентной операции:
 
 ```go
 _, err := pgxs.Exec(ctx, db, users,
@@ -897,6 +1054,67 @@ _, err := pgxs.Exec(ctx, db, users,
 ```
 
 При `WithBatchTx(true)` повтор всего батча безопаснее: неполный батч откатывается, но side effects внутри SQL (например, триггеры/последовательности) всё равно стоит учитывать.
+
+### Повтор только упавших шардов
+
+Если часть шардов выполнилась успешно, повтор всей массовой операции может продублировать их изменения. `MultiShardError.Shards()` и `ExecResult.BatchResults` позволяют отобрать только элементы упавших шардов:
+
+```go
+_, err := pgxs.Exec(ctx, db, users, prehasher, queryBuilder)
+if err != nil {
+    var multi *pgxs.MultiShardError
+    if !errors.As(err, &multi) {
+        return err
+    }
+
+    failed := multi.Shards()
+    var retryUsers []User
+    for _, u := range users {
+        bucket := pgxs.BucketIdFromHash(u.ID.Prehash(), db.Buckets())
+        shard, mapErr := db.ShardFor(bucket)
+        if mapErr != nil {
+            return mapErr
+        }
+
+        shardErr, ok := failed[shard]
+        if !ok {
+            continue // шард успешен — его элементы не повторяем
+        }
+        if !pgxs.IsRetryable(shardErr) {
+            return shardErr // этот шард повторять нельзя
+        }
+        retryUsers = append(retryUsers, u)
+    }
+
+    if len(retryUsers) == 0 {
+        return nil
+    }
+
+    // retryUsers содержит только элементы упавших retryable-шардов;
+    // повторяем их через retry-цикл с backoff и новым контекстом.
+    return retry(ctx, attempts, func(ctx context.Context) error {
+        _, err := pgxs.Exec(ctx, db, retryUsers, prehasher, queryBuilder)
+        return err
+    })
+}
+```
+
+Если среди упавших шардов есть и `retryable`, и `permanent`, пример выше вернёт ошибку постоянного шарда и не повторит остальные. В реальном приложении можно собрать постоянные ошибки отдельно, а `retryable`-шарды повторить; главное — не повторять успешные шарды и проверять `IsRetryable` для каждого шарда отдельно.
+
+### Метрики по категориям ошибок
+
+Категорию удобно использовать в `Observer` и метриках:
+
+```go
+finish := func(err error) {
+    if err == nil {
+        return
+    }
+    operationErrors.WithLabelValues(pgxs.ClassifyError(err).String()).Inc()
+}
+```
+
+Это позволяет отдельно видеть временные сбои БД, неоднозначные обрывы соединения, постоянные ошибки данных, отмены и таймауты.
 
 ---
 
@@ -974,7 +1192,7 @@ pgxs.WithConcurrency(4)
 ## Ограничения
 
 - **Транзакция — на один бакет.** Кросс-бакетных транзакций нет. Атомарность между бакетами обеспечивается на уровне приложения.
-- **Retry — ответственность вызывающей стороны.** `scanRows` и `query` должны быть без побочных эффектов, если вызывающий код их повторяет.
+- **Retry — ответственность вызывающей стороны.** `ClassifyError`/`IsRetryable` помогают принять решение, но не выполняют повтор; `scanRows` и `query` должны быть без побочных эффектов, если вызывающий код их повторяет.
 - **Плейсхолдер `{schema}` обязателен**, если SQL должен попадать в нужную схему. Без него запрос пойдёт в `search_path` по умолчанию.
 - **Mapping покрывает все бакеты.** `Config.Validate` вернёт ошибку, если хотя бы один бакет не замаплен.
 - **Имена шардов уникальны.** Дубликаты вызовут ошибку валидации.

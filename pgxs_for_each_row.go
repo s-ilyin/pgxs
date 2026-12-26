@@ -14,7 +14,9 @@ import (
 // scanRows для каждой строки результата. Все собранные значения возвращаются в одном слайсе.
 //
 // Все шарды обрабатываются параллельно с ограничением через db.Concurrency().
-// Возвращает собранные результаты и объединённую ошибку по всем шардам.
+// При ошибке хотя бы одного шарда возвращает nil и *MultiShardError с
+// *ShardError для каждого упавшего шарда; errors.Is/As работают по всем
+// шардам, а Shards() позволяет разобрать ошибки пошардово для retry.
 // Батчи выполняются через BatchRunner.RunBatch, поэтому учитывают настройку batchTx.
 //
 // Повторные попытки (retry) библиотека не выполняет — это ответственность вызывающей стороны.
@@ -52,7 +54,7 @@ func ForEachRow[R any](
 
 	var (
 		mu     sync.Mutex
-		errs   []error
+		errs   []*ShardError
 		result []R
 	)
 
@@ -98,7 +100,7 @@ func ForEachRow[R any](
 
 			if shardErr != nil {
 				mu.Lock()
-				errs = append(errs, fmt.Errorf("shard %s: %w", shard, shardErr))
+				errs = append(errs, newShardError(shard, shardErr))
 				mu.Unlock()
 				return nil // не прерываем errgroup — другие шарды продолжают работу
 			}
@@ -113,7 +115,7 @@ func ForEachRow[R any](
 	_ = eg.Wait()
 
 	if len(errs) > 0 {
-		return nil, errors.Join(errs...)
+		return nil, newMultiShardError(errs)
 	}
 	return result, nil
 }
