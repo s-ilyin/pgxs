@@ -2,10 +2,11 @@
 // github.com/vektra/mockery
 // template: testify
 
-package pgxs
+package mocks
 
 import (
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/s-ilyin/pgxs"
 	mock "github.com/stretchr/testify/mock"
 )
 
@@ -70,23 +71,23 @@ func (_c *WrapPoolMock_Close_Call) RunAndReturn(run func()) *WrapPoolMock_Close_
 }
 
 // GetPool provides a mock function for the type WrapPoolMock
-func (_mock *WrapPoolMock) GetPool(shardName string) (RetryPool, error) {
+func (_mock *WrapPoolMock) GetPool(shardName string) (pgxs.Pool, error) {
 	ret := _mock.Called(shardName)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetPool")
 	}
 
-	var r0 RetryPool
+	var r0 pgxs.Pool
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string) (RetryPool, error)); ok {
+	if returnFunc, ok := ret.Get(0).(func(string) (pgxs.Pool, error)); ok {
 		return returnFunc(shardName)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string) RetryPool); ok {
+	if returnFunc, ok := ret.Get(0).(func(string) pgxs.Pool); ok {
 		r0 = returnFunc(shardName)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(RetryPool)
+			r0 = ret.Get(0).(pgxs.Pool)
 		}
 	}
 	if returnFunc, ok := ret.Get(1).(func(string) error); ok {
@@ -121,12 +122,12 @@ func (_c *WrapPoolMock_GetPool_Call) Run(run func(shardName string)) *WrapPoolMo
 	return _c
 }
 
-func (_c *WrapPoolMock_GetPool_Call) Return(retryPool RetryPool, err error) *WrapPoolMock_GetPool_Call {
-	_c.Call.Return(retryPool, err)
+func (_c *WrapPoolMock_GetPool_Call) Return(pool pgxs.Pool, err error) *WrapPoolMock_GetPool_Call {
+	_c.Call.Return(pool, err)
 	return _c
 }
 
-func (_c *WrapPoolMock_GetPool_Call) RunAndReturn(run func(shardName string) (RetryPool, error)) *WrapPoolMock_GetPool_Call {
+func (_c *WrapPoolMock_GetPool_Call) RunAndReturn(run func(shardName string) (pgxs.Pool, error)) *WrapPoolMock_GetPool_Call {
 	_c.Call.Return(run)
 	return _c
 }

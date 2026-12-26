@@ -1,16 +1,17 @@
-package pgxs
+package pgxs_test
 
 import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pashagolub/pgxmock/v5"
+	"github.com/s-ilyin/pgxs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
-// testPrehasher — реализация PreHasher для тестов
+// testPrehasher — реализация Prehasher для тестов
 type testPrehasher string
 
 func (t testPrehasher) Prehash() []byte { return []byte(t) }
@@ -23,7 +24,7 @@ func TestClient_ExecBucket(t *testing.T) {
 
 		cm := clientMocks(t)
 		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
+			GetShard(pgxs.BucketID(0)).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
 			GetPool(mock.Anything).
@@ -42,7 +43,7 @@ func TestClient_ExecBucket(t *testing.T) {
 
 		cm := clientMocks(t)
 		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
+			GetShard(pgxs.BucketID(0)).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
 			GetPool(mock.Anything).
@@ -58,7 +59,7 @@ func TestClient_ExecBucket(t *testing.T) {
 
 		cm := clientMocks(t)
 		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
+			GetShard(pgxs.BucketID(0)).
 			Return("", assert.AnError)
 
 		_, err := cm.ExecBucket(t.Context(), 0, `INSERT INTO {schema}.users (name) VALUES ($1)`, "Alice")
@@ -71,7 +72,7 @@ func TestClient_ExecBucket(t *testing.T) {
 
 		cm := clientMocks(t)
 		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
+			GetShard(pgxs.BucketID(0)).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
 			GetPool(mock.Anything).
@@ -97,7 +98,7 @@ func TestClient_QueryBucket(t *testing.T) {
 		)
 
 		cm.mappingMock.EXPECT().
-			GetShard(BucketID(1)).
+			GetShard(pgxs.BucketID(1)).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
 			GetPool(mock.Anything).
@@ -116,7 +117,7 @@ func TestClient_QueryBucket(t *testing.T) {
 
 		cm := clientMocks(t)
 		cm.mappingMock.EXPECT().
-			GetShard(BucketID(1)).
+			GetShard(pgxs.BucketID(1)).
 			Return("", nil)
 		cm.wrapPoolMock.EXPECT().
 			GetPool(mock.Anything).
@@ -132,7 +133,7 @@ func TestClient_QueryBucket(t *testing.T) {
 
 		cm := clientMocks(t)
 		cm.mappingMock.EXPECT().
-			GetShard(BucketID(1)).
+			GetShard(pgxs.BucketID(1)).
 			Return("", assert.AnError)
 
 		_, err := cm.QueryBucket(t.Context(), 1, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
@@ -145,7 +146,7 @@ func TestClient_QueryBucket(t *testing.T) {
 
 		cm := clientMocks(t)
 		cm.mappingMock.EXPECT().
-			GetShard(BucketID(1)).
+			GetShard(pgxs.BucketID(1)).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
 			GetPool(mock.Anything).
@@ -179,7 +180,7 @@ func TestClient_QueryRowBucket(t *testing.T) {
 		}
 
 		cm.mappingMock.EXPECT().
-			GetShard(BucketID(1)).
+			GetShard(pgxs.BucketID(1)).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
 			GetPool(mock.Anything).
@@ -202,7 +203,7 @@ func TestClient_QueryRowBucket(t *testing.T) {
 
 		cm := clientMocks(t)
 		cm.mappingMock.EXPECT().
-			GetShard(BucketID(1)).
+			GetShard(pgxs.BucketID(1)).
 			Return("", nil)
 		cm.wrapPoolMock.EXPECT().
 			GetPool(mock.Anything).
@@ -222,7 +223,7 @@ func TestClient_QueryRowBucket(t *testing.T) {
 
 		cm := clientMocks(t)
 		cm.mappingMock.EXPECT().
-			GetShard(BucketID(1)).
+			GetShard(pgxs.BucketID(1)).
 			Return("", assert.AnError)
 
 		row := cm.QueryRowBucket(t.Context(), 1, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
@@ -235,7 +236,7 @@ func TestClient_QueryRowBucket(t *testing.T) {
 	})
 }
 
-func TestClient_Exec(t *testing.T) {
+func TestClient_ExecPrehasher(t *testing.T) {
 	t.Parallel()
 
 	t.Run("success", func(t *testing.T) {
@@ -255,7 +256,7 @@ func TestClient_Exec(t *testing.T) {
 			Exec(mock.Anything, `INSERT INTO bucket_2.users (name) VALUES ($1)`, mock.Anything).
 			Return(pgconn.NewCommandTag("INSERT 1"), nil)
 
-		tag, err := cm.ExecPresher(t.Context(), key, `INSERT INTO {schema}.users (name) VALUES ($1)`, "Alice")
+		tag, err := cm.ExecPrehasher(t.Context(), key, `INSERT INTO {schema}.users (name) VALUES ($1)`, "Alice")
 		require.NoError(t, err)
 		require.Equal(t, "INSERT 1", tag.String())
 	})
@@ -273,7 +274,7 @@ func TestClient_Exec(t *testing.T) {
 			GetPool(mock.Anything).
 			Return(nil, assert.AnError)
 
-		_, err := cm.ExecPresher(t.Context(), key, `INSERT INTO {schema}.users (name) VALUES ($1)`, "Alice")
+		_, err := cm.ExecPrehasher(t.Context(), key, `INSERT INTO {schema}.users (name) VALUES ($1)`, "Alice")
 		require.Error(t, err)
 		require.ErrorIs(t, err, assert.AnError)
 	})
@@ -288,7 +289,7 @@ func TestClient_Exec(t *testing.T) {
 			GetShard(mock.Anything).
 			Return("", assert.AnError)
 
-		_, err := cm.ExecPresher(t.Context(), key, `INSERT INTO {schema}.users (name) VALUES ($1)`, "Alice")
+		_, err := cm.ExecPrehasher(t.Context(), key, `INSERT INTO {schema}.users (name) VALUES ($1)`, "Alice")
 		require.Error(t, err)
 		require.ErrorIs(t, err, assert.AnError)
 	})
@@ -311,13 +312,13 @@ func TestClient_Exec(t *testing.T) {
 			Exec(mock.Anything, `INSERT INTO bucket_2.users (name) VALUES ($1)`, mock.Anything).
 			Return(pgconn.CommandTag{}, assert.AnError)
 
-		_, err := cm.ExecPresher(t.Context(), key, `INSERT INTO {schema}.users (name) VALUES ($1)`, "Alice")
+		_, err := cm.ExecPrehasher(t.Context(), key, `INSERT INTO {schema}.users (name) VALUES ($1)`, "Alice")
 		require.Error(t, err)
 		require.ErrorIs(t, err, assert.AnError)
 	})
 }
 
-func TestClient_Query(t *testing.T) {
+func TestClient_QueryPrehasher(t *testing.T) {
 	t.Parallel()
 
 	t.Run("success", func(t *testing.T) {
@@ -336,7 +337,7 @@ func TestClient_Query(t *testing.T) {
 			Query(mock.Anything, `SELECT id FROM bucket_2.users WHERE name = $1`, mock.Anything).
 			Return(mockRows, nil)
 
-		rows, err := cm.QueryPresher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
+		rows, err := cm.QueryPrehasher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
 		require.NoError(t, err)
 		require.NotNil(t, rows)
 	})
@@ -354,7 +355,7 @@ func TestClient_Query(t *testing.T) {
 			GetPool(mock.Anything).
 			Return(nil, assert.AnError)
 
-		_, err := cm.QueryPresher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
+		_, err := cm.QueryPrehasher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
 		require.Error(t, err)
 		require.ErrorIs(t, err, assert.AnError)
 	})
@@ -369,7 +370,7 @@ func TestClient_Query(t *testing.T) {
 			GetShard(mock.Anything).
 			Return("", assert.AnError)
 
-		_, err := cm.QueryPresher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
+		_, err := cm.QueryPrehasher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
 		require.Error(t, err)
 		require.ErrorIs(t, err, assert.AnError)
 	})
@@ -390,13 +391,13 @@ func TestClient_Query(t *testing.T) {
 			Query(mock.Anything, `SELECT id FROM bucket_2.users WHERE name = $1`, mock.Anything).
 			Return(nil, assert.AnError)
 
-		_, err := cm.QueryPresher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
+		_, err := cm.QueryPrehasher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
 		require.Error(t, err)
 		require.ErrorIs(t, err, assert.AnError)
 	})
 }
 
-func TestClient_QueryRow(t *testing.T) {
+func TestClient_QueryRowPrehasher(t *testing.T) {
 	t.Parallel()
 
 	t.Run("success", func(t *testing.T) {
@@ -427,7 +428,7 @@ func TestClient_QueryRow(t *testing.T) {
 			QueryRow(mock.Anything, `SELECT id FROM bucket_2.users WHERE name = $1`, mock.Anything).
 			Return(mockRow)
 
-		row := cm.QueryRowPresher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
+		row := cm.QueryRowPrehasher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
 		require.NotNil(t, row)
 
 		var id string
@@ -449,7 +450,7 @@ func TestClient_QueryRow(t *testing.T) {
 			GetPool(mock.Anything).
 			Return(nil, assert.AnError)
 
-		row := cm.QueryRowPresher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
+		row := cm.QueryRowPrehasher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
 		require.NotNil(t, row)
 
 		var id string
@@ -468,7 +469,7 @@ func TestClient_QueryRow(t *testing.T) {
 			GetShard(mock.Anything).
 			Return("", assert.AnError)
 
-		row := cm.QueryRowPresher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
+		row := cm.QueryRowPrehasher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
 		require.NotNil(t, row)
 
 		var id string

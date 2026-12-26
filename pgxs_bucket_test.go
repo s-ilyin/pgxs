@@ -1,194 +1,152 @@
-package pgxs
+package pgxs_test
 
 import (
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/s-ilyin/pgxs"
+	"github.com/s-ilyin/pgxs/mocks"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
-func TestBucketID_String(t *testing.T) {
-	tests := []struct {
-		name string
-		id   BucketID
-		want string
-	}{
-		{"zero", 0, "0"},
-		{"positive", 42, "42"},
-		{"large", BucketID(1<<63 - 1), "9223372036854775807"},
-	}
+func TestClient_BucketHandle(t *testing.T) {
+	t.Parallel()
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := tt.id.String()
-			require.Equal(t, tt.want, got)
-		})
-	}
-}
+	t.Run("Bucket validates and resolves", func(t *testing.T) {
+		t.Parallel()
+		cm := clientMocks(t)
+		cm.mappingMock.EXPECT().GetShard(pgxs.BucketID(1)).Return("shard_1", nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
 
-func TestBucketID_Int(t *testing.T) {
-	tests := []struct {
-		name string
-		id   BucketID
-		want int
-	}{
-		{"zero", 0, 0},
-		{"positive", 42, 42},
-		{"large", BucketID(1<<63 - 1), int(1<<63 - 1)},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := tt.id.Int()
-			require.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestBucketID_Uint(t *testing.T) {
-	tests := []struct {
-		name string
-		id   BucketID
-		want uint
-	}{
-		{"zero", 0, 0},
-		{"positive", 42, 42},
-		{"large", BucketID(1<<63 - 1), uint(1<<63 - 1)},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := tt.id.Uint()
-			require.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestBucketID_Validate(t *testing.T) {
-	tests := []struct {
-		name    string
-		id      BucketID
-		max     MaxBuckets
-		wantErr bool
-	}{
-		{"valid zero", 0, 10, false},
-		{"valid middle", 5, 10, false},
-		{"valid max-1", 9, 10, false},
-		{"invalid equal to max", 10, 10, true},
-		{"invalid greater than max", 15, 10, true},
-		{"invalid huge", 100, 10, true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := tt.id.Validate(tt.max)
-			if tt.wantErr {
-				require.Error(t, err)
-				require.Equal(t, "bucket BucketID out of range", err.Error())
-			} else {
-				require.NoError(t, err)
-			}
-		})
-	}
-}
-
-func TestMaxBuckets_Comparison(t *testing.T) {
-	t.Run("Greater", func(t *testing.T) {
-		require.True(t, MaxBuckets(10).Greater(5))
-		require.False(t, MaxBuckets(5).Greater(10))
-		require.False(t, MaxBuckets(5).Greater(5))
+		b, err := cm.ResolveID(1)
+		require.NoError(t, err)
+		require.Equal(t, pgxs.BucketID(1), b.ID())
+		require.Equal(t, "bucket_1", b.Schema())
 	})
 
-	t.Run("GreaterOrEqual", func(t *testing.T) {
-		require.True(t, MaxBuckets(10).GreaterOrEqual(5))
-		require.True(t, MaxBuckets(5).GreaterOrEqual(5))
-		require.False(t, MaxBuckets(5).GreaterOrEqual(10))
-	})
+	t.Run("Bucket out of range", func(t *testing.T) {
+		t.Parallel()
+		cm := clientMocks(t)
 
-	t.Run("Less", func(t *testing.T) {
-		require.True(t, MaxBuckets(5).Less(10))
-		require.False(t, MaxBuckets(10).Less(5))
-		require.False(t, MaxBuckets(5).Less(5))
-	})
-
-	t.Run("LessOrEqual", func(t *testing.T) {
-		require.True(t, MaxBuckets(5).LessOrEqual(10))
-		require.True(t, MaxBuckets(5).LessOrEqual(5))
-		require.False(t, MaxBuckets(10).LessOrEqual(5))
-	})
-}
-
-func TestMaxBuckets_Uint(t *testing.T) {
-	tests := []struct {
-		name string
-		max  MaxBuckets
-		want uint
-	}{
-		{"zero", 0, 0},
-		{"positive", 256, 256},
-		{"large", MaxBuckets(1<<63 - 1), uint(1<<63 - 1)},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := tt.max.Uint()
-			require.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestFromInt(t *testing.T) {
-	tests := []struct {
-		name    string
-		id      int
-		max     MaxBuckets
-		want    BucketID
-		wantErr bool
-	}{
-		{"valid zero", 0, 10, 0, false},
-		{"valid middle", 5, 10, 5, false},
-		{"valid max-1", 9, 10, 9, false},
-		{"invalid negative", -1, 10, 0, true},
-		{"invalid equal to max", 10, 10, 0, true},
-		{"invalid greater than max", 15, 10, 0, true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := FromInt(tt.id, tt.max)
-			if tt.wantErr {
-				require.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestFromInt_ErrorMessages(t *testing.T) {
-	t.Run("negative BucketID", func(t *testing.T) {
-		_, err := FromInt(-1, 10)
+		_, err := cm.ResolveID(99)
 		require.Error(t, err)
-		require.Equal(t, "bucket BucketID must be non-negative", err.Error())
 	})
 
-	t.Run("out of range", func(t *testing.T) {
-		_, err := FromInt(15, 10)
+	t.Run("Bucket mapping error", func(t *testing.T) {
+		t.Parallel()
+		cm := clientMocks(t)
+		cm.mappingMock.EXPECT().GetShard(pgxs.BucketID(0)).Return("", assert.AnError)
+
+		_, err := cm.ResolveID(0)
 		require.Error(t, err)
-		require.Equal(t, "bucket BucketID out of range", err.Error())
+		require.ErrorIs(t, err, assert.AnError)
 	})
-}
 
-func TestBucketID_TypeSafety(t *testing.T) {
-	var b BucketID = 5
-	var m MaxBuckets = 10
+	t.Run("For computes bucket and returns handle", func(t *testing.T) {
+		t.Parallel()
+		cm := clientMocks(t)
+		key := testPrehasher("user_key")
+		bucket := pgxs.BucketIdFromHash(key.Prehash(), cm.config.Buckets)
 
-	require.Equal(t, uint(5), b.Uint())
-	require.Equal(t, uint(10), m.Uint())
+		cm.mappingMock.EXPECT().GetShard(bucket).Return("shard_1", nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
 
-	err := b.Validate(m)
-	require.NoError(t, err)
+		b, err := cm.ResolveKey(key)
+		require.NoError(t, err)
+		require.Equal(t, bucket, b.ID())
+		require.Equal(t, "bucket_"+bucket.String(), b.Schema())
+	})
 
-	err = BucketID(15).Validate(m)
-	require.Error(t, err)
+	t.Run("For nil key", func(t *testing.T) {
+		t.Parallel()
+		cm := clientMocks(t)
+
+		_, err := cm.ResolveKey(nil)
+		require.Error(t, err)
+	})
+
+	t.Run("Exec substitutes schema", func(t *testing.T) {
+		t.Parallel()
+		cm := clientMocks(t)
+		cm.mappingMock.EXPECT().GetShard(pgxs.BucketID(0)).Return("shard_1", nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.poolMock.EXPECT().
+			Exec(mock.Anything, `INSERT INTO bucket_0.users (name) VALUES ($1)`, mock.Anything).
+			Return(pgconn.NewCommandTag("INSERT 1"), nil)
+
+		b, err := cm.ResolveID(0)
+		require.NoError(t, err)
+		tag, err := b.Exec(t.Context(), `INSERT INTO {schema}.users (name) VALUES ($1)`, "Alice")
+		require.NoError(t, err)
+		require.Equal(t, "INSERT 1", tag.String())
+	})
+
+	t.Run("Begin returns schema-aware tx", func(t *testing.T) {
+		t.Parallel()
+		cm := clientMocks(t)
+		cm.mappingMock.EXPECT().GetShard(pgxs.BucketID(0)).Return("shard_1", nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.poolMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil)
+
+		b, err := cm.ResolveID(0)
+		require.NoError(t, err)
+		tx, err := b.Begin(t.Context())
+		require.NoError(t, err)
+		_, schema, ok := pgxs.UnwrapTxForTest(tx)
+		require.True(t, ok)
+		require.Equal(t, "bucket_0", schema)
+	})
+
+	t.Run("SendBatch does not mutate input batch and can be reused for another bucket", func(t *testing.T) {
+		t.Parallel()
+		cm := clientMocks(t)
+
+		cm.mappingMock.EXPECT().GetShard(pgxs.BucketID(0)).Return("shard_1", nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.mappingMock.EXPECT().GetShard(pgxs.BucketID(1)).Return("shard_1", nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+
+		br1 := mocks.NewPgxBatchResultsMock(t)
+		br2 := mocks.NewPgxBatchResultsMock(t)
+
+		cm.poolMock.EXPECT().
+			SendBatch(mock.Anything, mock.MatchedBy(func(b *pgx.Batch) bool {
+				return b.Len() == 1 && b.QueuedQueries[0].SQL == `DELETE FROM bucket_0.users WHERE id = $1`
+			})).
+			Return(br1).Once()
+		cm.poolMock.EXPECT().
+			SendBatch(mock.Anything, mock.MatchedBy(func(b *pgx.Batch) bool {
+				return b.Len() == 1 && b.QueuedQueries[0].SQL == `DELETE FROM bucket_1.users WHERE id = $1`
+			})).
+			Return(br2).Once()
+
+		batch := &pgx.Batch{}
+		batch.Queue(`DELETE FROM {schema}.users WHERE id = $1`, 42)
+
+		b0, err := cm.ResolveID(0)
+		require.NoError(t, err)
+		b0.SendBatch(t.Context(), batch)
+
+		b1, err := cm.ResolveID(1)
+		require.NoError(t, err)
+		b1.SendBatch(t.Context(), batch)
+
+		// Исходный батч не должен быть изменён.
+		require.Equal(t, `DELETE FROM {schema}.users WHERE id = $1`, batch.QueuedQueries[0].SQL)
+	})
+
+	t.Run("SendBatch nil batch returns error results", func(t *testing.T) {
+		t.Parallel()
+		cm := clientMocks(t)
+		cm.mappingMock.EXPECT().GetShard(pgxs.BucketID(0)).Return("shard_1", nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+
+		b, err := cm.ResolveID(0)
+		require.NoError(t, err)
+		br := b.SendBatch(t.Context(), nil)
+		require.Error(t, br.Close())
+	})
 }

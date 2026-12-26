@@ -2,9 +2,10 @@
 // github.com/vektra/mockery
 // template: testify
 
-package pgxs
+package mocks
 
 import (
+	"github.com/s-ilyin/pgxs"
 	mock "github.com/stretchr/testify/mock"
 )
 
@@ -36,7 +37,7 @@ func (_m *MappingMock) EXPECT() *MappingMock_Expecter {
 }
 
 // GetShard provides a mock function for the type MappingMock
-func (_mock *MappingMock) GetShard(bucketID BucketID) (string, error) {
+func (_mock *MappingMock) GetShard(bucketID pgxs.BucketID) (string, error) {
 	ret := _mock.Called(bucketID)
 
 	if len(ret) == 0 {
@@ -45,15 +46,15 @@ func (_mock *MappingMock) GetShard(bucketID BucketID) (string, error) {
 
 	var r0 string
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(BucketID) (string, error)); ok {
+	if returnFunc, ok := ret.Get(0).(func(pgxs.BucketID) (string, error)); ok {
 		return returnFunc(bucketID)
 	}
-	if returnFunc, ok := ret.Get(0).(func(BucketID) string); ok {
+	if returnFunc, ok := ret.Get(0).(func(pgxs.BucketID) string); ok {
 		r0 = returnFunc(bucketID)
 	} else {
 		r0 = ret.Get(0).(string)
 	}
-	if returnFunc, ok := ret.Get(1).(func(BucketID) error); ok {
+	if returnFunc, ok := ret.Get(1).(func(pgxs.BucketID) error); ok {
 		r1 = returnFunc(bucketID)
 	} else {
 		r1 = ret.Error(1)
@@ -67,16 +68,16 @@ type MappingMock_GetShard_Call struct {
 }
 
 // GetShard is a helper method to define mock.On call
-//   - bucketID BucketID
+//   - bucketID pgxs.BucketID
 func (_e *MappingMock_Expecter) GetShard(bucketID any) *MappingMock_GetShard_Call {
 	return &MappingMock_GetShard_Call{Call: _e.mock.On("GetShard", bucketID)}
 }
 
-func (_c *MappingMock_GetShard_Call) Run(run func(bucketID BucketID)) *MappingMock_GetShard_Call {
+func (_c *MappingMock_GetShard_Call) Run(run func(bucketID pgxs.BucketID)) *MappingMock_GetShard_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 BucketID
+		var arg0 pgxs.BucketID
 		if args[0] != nil {
-			arg0 = args[0].(BucketID)
+			arg0 = args[0].(pgxs.BucketID)
 		}
 		run(
 			arg0,
@@ -90,7 +91,7 @@ func (_c *MappingMock_GetShard_Call) Return(s string, err error) *MappingMock_Ge
 	return _c
 }
 
-func (_c *MappingMock_GetShard_Call) RunAndReturn(run func(bucketID BucketID) (string, error)) *MappingMock_GetShard_Call {
+func (_c *MappingMock_GetShard_Call) RunAndReturn(run func(bucketID pgxs.BucketID) (string, error)) *MappingMock_GetShard_Call {
 	_c.Call.Return(run)
 	return _c
 }

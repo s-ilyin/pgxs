@@ -1,24 +1,25 @@
-package pgxs
+package pgxs_test
 
 import (
 	"testing"
 
+	"github.com/s-ilyin/pgxs"
 	"github.com/stretchr/testify/require"
 )
 
 func TestNewMapping(t *testing.T) {
-	cfg := &Config{
+	cfg := &pgxs.Config{
 		Buckets: 2,
-		Shards: []Shard{
+		Shards: []pgxs.Shard{
 			{Name: "shard_1", DSN: "..."},
 		},
-		Mapping: []BucketMapping{
+		Mapping: []pgxs.BucketMapping{
 			{Bucket: 0, Shard: "shard_1"},
 			{Bucket: 1, Shard: "shard_1"},
 		},
 	}
 
-	m, err := newMapping(cfg)
+	m, err := pgxs.NewMappingForTest(cfg)
 	require.NoError(t, err)
 	require.NotNil(t, m)
 

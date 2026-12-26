@@ -6,32 +6,17 @@
 
 ---
 
-## Содержание
-
-- [Возможности](#возможности)
-- [Как это работает](#как-это-работает)
-- [Установка](#установка)
-- [Быстрый старт](#быстрый-старт)
-- [Конфигурация](#конфигурация)
-- [API](#api)
-- [Транзакции](#транзакции)
-- [Производительность](#производительность)
-- [Рекомендации](#рекомендации)
-- [Ограничения](#ограничения)
-
----
-
 ## Возможности
 
 - **Фиксированные бакеты.** Число бакетов задаётся заранее и не меняется при добавлении шардов. Каждый бакет — отдельная PostgreSQL-схема.
 - **Согласованное распределение.** Ключ хешируется `xxhash`, результат маппится на бакет и шард.
 - **Дженерики.** `Query[T, R]`, `Exec[T]`, `ForEachRow[R]` — типобезопасный API без рефлексии.
 - **Пакетные операции.** Все вставки в рамках шарда идут одним `pgx.Batch`.
-- **Параллелизм по шардам.** Шарды обрабатываются параллельно через `errgroup` с ограничением `WithMaxParallelQueries`.
-- **Транзакции на уровне шарда.** Опция `WithBatchTx(true)` оборачивает каждый батч в `BEGIN…COMMIT`.
+- **Параллелизм по шардам.** Шарды обрабатываются параллельно через `errgroup` с ограничением `WithConcurrency`.
+- **Транзакции на уровне шарда.** Опция `WithBatchTx(true)` оборачивает каждый батч в `BEGIN…COMMIT` (включая `ForEachRow`).
 - **Автоматическая подстановка схемы.** В SQL достаточно писать `{schema}`, остальное библиотека подставит сама.
-- **Retry.** Повторные попытки при ошибках сериализации (`40001`, `40P01`), обрывах соединения (`08xxx`) и отменах запроса (`57014`).
-- **Кастомные шарды и маппинг.** Полный контроль над распределением бакетов по шардам.
+- **Отвязка от `*Client`.** Массовые функции принимают интерфейс `BatchRunner`, а для репозиториев есть ручка `Bucket` с `pgx`-подобным API.
+- **Без внутренних retry.** Повторные попытки — ответственность вызывающей стороны.
 
 ---
 
@@ -55,7 +40,7 @@
               └────────────────────────────────────────────┘
 ```
 
-1. Пользователь передаёт ключ (реализует `PreHasher`).
+1. Пользователь передаёт ключ (реализует `Prehasher`).
 2. `xxhash` вычисляет bucketID.
 3. Маппинг превращает bucketID в имя шарда.
 4. Все записи одного шарда идут в **один `pgx.Batch`**.
@@ -80,14 +65,14 @@ go get github.com/s-ilyin/pgxs
 ### 1. Конфигурация
 
 ```go
-cfg := &pgxs.Config{
+cfg := pgxs.Config{
     Buckets:      4,
-    SchemaPrefix: "bucket_",
+    SchemaPrefix: "bucket_", // обязателен
     Shards: []pgxs.Shard{
         {Name: "shard_1", DSN: "postgres://user:pass@host1:5432/db"},
         {Name: "shard_2", DSN: "postgres://user:pass@host2:5432/db"},
     },
-    Mapping: []pgxs.MappingEntry{
+    Mapping: []pgxs.BucketMapping{
         {Bucket: 0, Shard: "shard_1"},
         {Bucket: 1, Shard: "shard_1"},
         {Bucket: 2, Shard: "shard_2"},
@@ -111,12 +96,12 @@ defer client.Close()
 
 ### 3. Определение модели
 
-Модель должна реализовать `PreHasher`:
+Модель должна реализовать `Prehasher`:
 
 ```go
 type UserID string
 
-func (u UserID) PreHash() []byte { return []byte(u) }
+func (u UserID) Prehash() []byte { return []byte(u) }
 
 type User struct {
     ID   UserID
@@ -135,8 +120,8 @@ users := []User{
 }
 
 results, err := pgxs.Query(ctx, client, users,
-    func(u User) []byte { return u.ID.PreHash() },
-    func(u User) (string, []any) {
+    func(u User) []byte { return u.ID.Prehash() },
+    func(bucket pgxs.BucketID, u User) (string, []any) {
         return `INSERT INTO {schema}.users (id, name, age)
                 VALUES ($1, $2, $3) RETURNING id`,
             []any{u.ID, u.Name, u.Age}
@@ -149,21 +134,39 @@ results, err := pgxs.Query(ctx, client, users,
 )
 ```
 
-### 5. Одиночные операции
+### 5. Одиночные операции через ручку бакета
 
 ```go
+bucket, err := client.ResolveKey(userID) // или client.ResolveID(bucketID)
+if err != nil {
+    return err
+}
+
 // Вставка
-tag, err := client.Exec(ctx, userID,
+tag, err := bucket.Exec(ctx,
     `INSERT INTO {schema}.users (id, name) VALUES ($1, $2)`,
     userID, "Alice")
 
 // Выборка
-rows, err := client.Query(ctx, userID,
+rows, err := bucket.Query(ctx,
     `SELECT id FROM {schema}.users WHERE id = $1`, userID)
 
 // Одна строка
-row := client.QueryRow(ctx, userID,
+row := bucket.QueryRow(ctx,
     `SELECT name FROM {schema}.users WHERE id = $1`, userID)
+```
+
+Также доступны методы клиента:
+
+```go
+client.ExecBucket(ctx, bucketID, sql, args...)
+client.QueryBucket(ctx, bucketID, sql, args...)
+client.QueryRowBucket(ctx, bucketID, sql, args...)
+
+client.ExecPrehasher(ctx, key, sql, args...)
+client.QueryPrehasher(ctx, key, sql, args...)
+client.QueryRowPrehasher(ctx, key, sql, args...)
+
 ```
 
 ### 6. Запрос ко всем бакетам
@@ -182,6 +185,121 @@ ids, err := pgxs.ForEachRow(ctx, client,
 
 ---
 
+## Работа из репозиториев микросервиса
+
+### Одиночные операции и транзакции: `Bucket`
+
+`*pgxs.Bucket` привязан к бакету и уже подставляет схему. Репозиторий объявляет свой узкий интерфейс и не зависит от `*pgxs.Client`:
+
+```go
+package usersrepo
+
+type DB interface {
+    Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+    Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+    QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+type UserRepo struct {
+    db DB
+}
+
+func NewUserRepo(db DB) *UserRepo {
+    return &UserRepo{db: db}
+}
+```
+
+В сервисе (composition root):
+
+```go
+bucket, err := client.ResolveKey(userID) // выбирает бакет по ключу
+if err != nil {
+    return err
+}
+repo := usersrepo.NewUserRepo(bucket)
+user, err := repo.Get(ctx, userID)
+```
+
+Транзакция:
+
+```go
+bucket, err := client.ResolveKey(userID)
+if err != nil {
+    return err
+}
+tx, err := bucket.Begin(ctx) // tx реализует pgx.Tx и подставляет {schema}
+if err != nil {
+    return err
+}
+defer tx.Rollback(ctx)
+
+// tx также удовлетворяет интерфейсу DB из примера выше
+repo := usersrepo.NewUserRepo(tx)
+if _, err := repo.Create(ctx, user); err != nil {
+    return err
+}
+return tx.Commit(ctx)
+```
+
+Или через callback-вариант — библиотека сама сделает `Commit` при успехе и `Rollback` при ошибке или панике:
+
+```go
+return bucket.BeginTxFunc(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
+    repo := usersrepo.NewUserRepo(tx)
+    _, err := repo.Create(ctx, user)
+    return err
+})
+```
+
+`*pgxs.Client` и `*pgxs.Bucket` реализуют `pgx`-совместимые методы, поэтому в тестах репозитория можно использовать обычные моки/фейки без поднятия `pgxs.Client`.
+
+### Массовые операции: интерфейс `BatchRunner`
+
+Массовые функции не требуют `*Client` — им нужен интерфейс `pgxs.BatchRunner`:
+
+```go
+type Sharder interface {
+    Buckets() MaxBucketID
+    ShardFor(bucket BucketID) (string, error)
+    SchemaFor(bucket BucketID) string
+    ReplaceSchema(sql, schema string) string
+}
+
+type BatchRunner interface {
+    Sharder
+    Concurrency() int
+    RunBatch(
+        ctx context.Context,
+        shard string,
+        build func(*pgx.Batch),
+        consume func(br pgx.BatchResults, batchLen int) error,
+    ) error
+}
+```
+
+`*pgxs.Client` реализует `BatchRunner`. Сервис может принимать `pgxs.BatchRunner` напрямую или объявить собственный интерфейс с тем же набором методов:
+
+```go
+type UserBulkWriter interface {
+    pgxs.BatchRunner
+}
+
+func (s *UserService) BulkCreate(ctx context.Context, users []User) error {
+    _, err := pgxs.Exec(ctx, s.db, users,
+        func(u User) []byte { return u.ID.Prehash() },
+        func(bucket pgxs.BucketID, u User) (string, []any) {
+            return `INSERT INTO {schema}.users (id, name, age) VALUES ($1, $2, $3)`,
+                []any{u.ID, u.Name, u.Age}
+        },
+    )
+    return err
+}
+```
+
+В unit-тестах сервиса достаточно фейка, реализующего `BatchRunner` (или отдельный интерфейс `BulkWriter`), без реального `Client` и БД.
+
+---
+
 ## Конфигурация
 
 ### `Config`
@@ -189,10 +307,11 @@ ids, err := pgxs.ForEachRow(ctx, client,
 | Поле | Описание |
 |---|---|
 | `Buckets` | Число виртуальных бакетов (схем). Не меняется при добавлении шардов. |
-| `SchemaPrefix` | Префикс имени схемы. По умолчанию `bucket_`. |
+| `SchemaPrefix` | Префикс имени схемы. Обязателен, не может быть пустым. |
 | `Shards` | Список шардов: имя + DSN. |
 | `Mapping` | Соответствие `BucketID → shardName`. Должно покрывать все бакеты. |
-| `Retry` | Настройки повторных попыток. |
+
+`New` принимает `Config` по значению и глубоко копирует его (включая срезы `Shards` и `Mapping`), поэтому последующие изменения исходной структуры не влияют на клиент.
 
 ### Опции клиента
 
@@ -220,99 +339,73 @@ ids, err := pgxs.ForEachRow(ctx, client,
 ### Массовые операции
 
 ```go
-// SELECT / UPDATE ... RETURNING с чтением строк
-func Query[T, R any](
+func Query[T any, R any](
     ctx context.Context,
-    client *Client,
+    db BatchRunner,
     src []T,
     prehasher func(T) []byte,
-    query func(T) (sql string, args []any),
+    query func(BucketID, T) (sql string, args []any),
     scanRows func(pgx.Rows) (R, error),
 ) ([]R, error)
 
-// INSERT / UPDATE / DELETE без чтения строк
 func Exec[T any](
     ctx context.Context,
-    client *Client,
+    db BatchRunner,
     rows []T,
     prehasher func(T) []byte,
-    query func(T) (sql string, args []any),
+    query func(BucketID, T) (sql string, args []any),
 ) (*ExecResult, error)
 
-// Один SQL на все бакеты
 func ForEachRow[R any](
     ctx context.Context,
-    client *Client,
+    db BatchRunner,
     scanRows func(pgx.Rows) (R, error),
     sql string,
     args ...any,
 ) ([]R, error)
 ```
 
-### Рекомендация: делай `Exec/Query` идемпотентным при retry
+`Exec` возвращает и `*ExecResult` (детали по шардам: `BatchResults`, `RowsAffected`, `Total`), и объединённую ошибку по шардам. Даже при ошибке результат содержит частичные данные успешных шардов и ошибки по неуспешным в `BatchResults`.
 
-Используй `ON CONFLICT DO NOTHING` (или `ON CONFLICT ... DO UPDATE`) в `INSERT`-запросах внутри `Exec`. Тогда повторный проход батча не создаст дубликатов или ошибок на уникальные ключи.
+`Query` и `ForEachRow` при ошибке хотя бы одного шарда возвращают `nil` и объединённую ошибку.
 
-**Не идемпотентно — дубли при retry:**
-
-```go
-results, err := pgxs.Exec(ctx, client, users,
-    func(u User) []byte { return u.ID.PreHash() },
-    func(u User) (string, []any) {
-        return `INSERT INTO {schema}.users (id, name, age)
-                VALUES ($1, $2, $3)`,
-            []any{u.ID, u.Name, u.Age}
-    },
-)
-```
-
-Если retry сработает после частичного применения — часть пользователей окажется в таблице дважды или завершиться с ошибкой на уникальный ключ.
-
-**Идемпотентно — безопасно при retry:**
+### Ручка бакета
 
 ```go
-results, err := pgxs.Exec(ctx, client, users,
-    func(u User) []byte { return u.ID.PreHash() },
-    func(u User) (string, []any) {
-        return `INSERT INTO {schema}.users (id, name, age)
-                VALUES ($1, $2, $3)
-                ON CONFLICT (id) DO NOTHING`,
-            []any{u.ID, u.Name, u.Age}
-    },
-)
+func (c *Client) ResolveID(id BucketID) (*Bucket, error)
+func (c *Client) ResolveKey(key Prehasher) (*Bucket, error)
+
+func (b *Bucket) ID() BucketID
+func (b *Bucket) Schema() string
+func (b *Bucket) Exec(ctx, sql, args...) (pgconn.CommandTag, error)
+func (b *Bucket) Query(ctx, sql, args...) (pgx.Rows, error)
+func (b *Bucket) QueryRow(ctx, sql, args...) pgx.Row
+func (b *Bucket) SendBatch(ctx, batch *pgx.Batch) pgx.BatchResults
+func (b *Bucket) Begin(ctx) (pgx.Tx, error)
+func (b *Bucket) BeginTx(ctx, opts pgx.TxOptions) (pgx.Tx, error)
+func (b *Bucket) BeginFunc(ctx, fn func(pgx.Tx) error) error
+func (b *Bucket) BeginTxFunc(ctx, opts pgx.TxOptions, fn func(pgx.Tx) error) error
 ```
 
-### Одиночные операции
-
-```go
-func (c *Client) ExecBucket(ctx, bucketID, sql, args...) (pgconn.CommandTag, error)
-func (c *Client) QueryBucket(ctx, bucketID, sql, args...) (pgx.Rows, error)
-func (c *Client) QueryRowBucket(ctx, bucketID, sql, args...) pgx.Row
-
-func (c *Client) Exec(ctx, key PreHasher, sql, args...) (pgconn.CommandTag, error)
-func (c *Client) Query(ctx, key PreHasher, sql, args...) (pgx.Rows, error)
-func (c *Client) QueryRow(ctx, key PreHasher, sql, args...) pgx.Row
-```
+`Bucket.SendBatch` не изменяет переданный `*pgx.Batch`, поэтому батч можно переиспользовать для разных бакетов.
 
 ### Транзакции
 
 ```go
-func (c *Client) BeginBucket(ctx, bucketID) (Tx, error)
-func (c *Client) Begin(ctx, key PreHasher) (Tx, error)
+func (c *Client) BeginBucket(ctx, bucketID) (pgx.Tx, error)
+func (c *Client) BeginTxBucket(ctx, bucketID, opts pgx.TxOptions) (pgx.Tx, error)
+func (c *Client) BeginPrehasher(ctx, key) (pgx.Tx, error)
+func (c *Client) BeginTxPrehasher(ctx, key, opts pgx.TxOptions) (pgx.Tx, error)
 
-func (c *Client) BeginTxBucket(ctx, key bucketID, pgx.TxOptions) (Tx, error)
-func (c *Client) BeginTx(ctx, key PreHasher, pgx.TxOptions) (Tx, error)
-
-type Tx interface {
-    Exec(ctx, sql, args...) (pgconn.CommandTag, error)
-    Query(ctx, sql, args...) (pgx.Rows, error)
-    QueryRow(ctx, sql, args...) pgx.Row
-    Commit(ctx) error
-    Rollback(ctx) error
-}
+func (c *Client) BeginBucketFunc(ctx, bucketID, fn func(pgx.Tx) error) error
+func (c *Client) BeginTxBucketFunc(ctx, bucketID, opts pgx.TxOptions, fn func(pgx.Tx) error) error
+func (c *Client) BeginPrehasherFunc(ctx, key, fn func(pgx.Tx) error) error
+func (c *Client) BeginTxPrehasherFunc(ctx, key, opts pgx.TxOptions, fn func(pgx.Tx) error) error
 ```
 
-Транзакция привязана к одному бакету. Схема подставляется автоматически.
+Транзакция привязана к одному бакету. Схема подставляется автоматически в `Exec`, `Query`, `QueryRow`, `SendBatch`, `Prepare`, `CopyFrom` и вложенные `Begin`.
+
+Callback-варианты (`BeginFunc`, `BeginTxFunc` и их аналоги на `Client`) коммитят транзакцию, если callback вернул `nil`, и откатывают её при ошибке или панике. Ошибка `Rollback` объединяется с ошибкой callback через `errors.Join`.
 
 ---
 
@@ -341,6 +434,28 @@ per_shard_n = n / shards
 per_shard_n < 500  → WithBatchTx(false)
 per_shard_n ≥ 500  → WithBatchTx(true)
 ```
+
+---
+
+## Retry
+
+Библиотека **не выполняет retry автоматически**. Повторные попытки (например, на `40001`, `40P01`, обрывах соединения или `57014`) должен реализовать вызывающий код.
+
+Если вызывающая сторона повторяет `Exec`/`Query`/`ForEachRow`, операции должны быть идемпотентными:
+
+```go
+_, err := pgxs.Exec(ctx, db, users,
+    func(u User) []byte { return u.ID.Prehash() },
+    func(bucket pgxs.BucketID, u User) (string, []any) {
+        return `INSERT INTO {schema}.users (id, name, age)
+                VALUES ($1, $2, $3)
+                ON CONFLICT (id) DO NOTHING`,
+            []any{u.ID, u.Name, u.Age}
+    },
+)
+```
+
+При `WithBatchTx(true)` повтор всего батча безопаснее: неполный батч откатывается, но side effects внутри SQL (например, триггеры/последовательности) всё равно стоит учитывать.
 
 ---
 
@@ -418,11 +533,9 @@ pgxs.WithConcurrency(4)
 ## Ограничения
 
 - **Транзакция — на один бакет.** Кросс-бакетных транзакций нет. Атомарность между бакетами обеспечивается на уровне приложения.
-- **Retry и идемпотентность.** `scanRows` и `query` должны быть без побочных эффектов — при retry батч выполняется заново.
+- **Retry — ответственность вызывающей стороны.** `scanRows` и `query` должны быть без побочных эффектов, если вызывающий код их повторяет.
 - **Плейсхолдер `{schema}` обязателен**, если SQL должен попадать в нужную схему. Без него запрос пойдёт в `search_path` по умолчанию.
 - **Mapping покрывает все бакеты.** `Config.Validate` вернёт ошибку, если хотя бы один бакет не замаплен.
 - **Имена шардов уникальны.** Дубликаты вызовут ошибку валидации.
 - **Бакеты не переносятся между шардами на лету.** Изменение маппинга требует пересоздания клиента и переливки данных.
 - **Одновременно активных шардов не больше `WithConcurrency`.** При 16 шардах и дефолте 4 — библиотека обработает их в 4 прохода.
-
----

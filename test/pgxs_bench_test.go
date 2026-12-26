@@ -51,7 +51,7 @@ func setupBenchClient(b *testing.B, dsn1, dsn2 string, batchTx bool) (*pgxs.Clie
 		}
 	}
 
-	cfg := &pgxs.Config{
+	cfg := pgxs.Config{
 		Buckets:      4,
 		SchemaPrefix: "bucket_",
 		Shards:       shards,

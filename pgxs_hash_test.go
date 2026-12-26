@@ -1,8 +1,9 @@
-package pgxs
+package pgxs_test
 
 import (
 	"testing"
 
+	"github.com/s-ilyin/pgxs"
 	"github.com/stretchr/testify/require"
 )
 
@@ -10,7 +11,7 @@ func TestHashKey(t *testing.T) {
 	tests := []struct {
 		name       string
 		input      []byte
-		maxBuckets MaxBuckets
+		maxBuckets pgxs.MaxBucketID
 		expected   uint
 	}{
 		{"simple", []byte("user123"), 4, 3}, // результат может меняться, проверяем только диапазон
@@ -20,7 +21,7 @@ func TestHashKey(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := HashKey(tt.input, tt.maxBuckets)
+			got := pgxs.HashKey(tt.input, tt.maxBuckets)
 			require.Less(t, got, uint(tt.maxBuckets), "hash out of range")
 			require.GreaterOrEqual(t, got, uint(0), "hash negative")
 		})

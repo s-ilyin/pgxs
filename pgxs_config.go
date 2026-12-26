@@ -19,34 +19,44 @@ type BucketMapping struct {
 }
 
 type Config struct {
-	Buckets      MaxBuckets
+	Buckets      MaxBucketID
 	SchemaPrefix string
 	Shards       []Shard
 	Mapping      []BucketMapping
-	Retry        RetryConfig
 }
 
-func LoadConfig(r io.Reader) (*Config, error) {
+// clone возвращает глубокую копию конфигурации (включая срезы), чтобы клиент
+// не зависел от последующих изменений исходной структуры.
+func (c Config) clone() Config {
+	cp := c
+	cp.Shards = append([]Shard(nil), c.Shards...)
+	cp.Mapping = append([]BucketMapping(nil), c.Mapping...)
+	return cp
+}
+
+func LoadConfig(r io.Reader) (Config, error) {
 	var cfg Config
 	if err := json.NewDecoder(r).Decode(&cfg); err != nil {
-		return nil, fmt.Errorf("decode config: %w", err)
+		return Config{}, fmt.Errorf("decode config: %w", err)
 	}
 	if err := cfg.Validate(); err != nil {
-		return nil, err
+		return Config{}, err
 	}
-	return &cfg, nil
+	return cfg, nil
 }
 
-func LoadConfigFile(filename string) (*Config, error) {
+func LoadConfigFile(filename string) (Config, error) {
 	f, err := os.Open(filename)
 	if err != nil {
-		return nil, fmt.Errorf("open config: %w", err)
+		return Config{}, fmt.Errorf("open config: %w", err)
 	}
 	defer f.Close()
 	return LoadConfig(f)
 }
 
-func (c *Config) Validate() error {
+// Validate проверяет конфигурацию. Метод не изменяет конфиг, поэтому
+// используется value receiver.
+func (c Config) Validate() error {
 	if c.Buckets <= 0 {
 		return fmt.Errorf("buckets must be positive, got %d", c.Buckets)
 	}

@@ -1,75 +1,114 @@
 package pgxs
 
 import (
+	"context"
 	"errors"
-	"strconv"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const BucketPattern = "{schema}"
-
-// BucketID представляет номер бакета (схемы) - bucket id.
-type BucketID uint
-
-// MaxBuckets представляет максимальное количество бакетов в кластере.
-type MaxBuckets uint
-
-// String возвращает строковое представление BucketID.
-func (b BucketID) String() string {
-	return strconv.Itoa(int(b))
+// Bucket — ручка для работы с конкретным бакетом (схемой).
+// Схема уже привязана к ручке и подставляется во все SQL автоматически.
+// Реализует pgx-подобные методы Exec/Query/QueryRow/SendBatch/Begin/BeginTx,
+// поэтому репозитории могут зависеть от собственного узкого интерфейса
+// и не импортировать pgxs.Client.
+type Bucket struct {
+	client *Client
+	id     BucketID
+	schema string
+	pool   Pool
 }
 
-// Greater проверяет, превышает ли MaxBuckets значение BucketID.
-// Возвращает true, если max > id.
-func (m MaxBuckets) Greater(id BucketID) bool {
-	return uint(m) > uint(id)
-}
-
-// GreaterOrEqual проверяет, больше или равно MaxBuckets значению BucketID.
-func (m MaxBuckets) GreaterOrEqual(id BucketID) bool {
-	return uint(m) >= uint(id)
-}
-
-// Less проверяет, меньше ли MaxBuckets значения BucketID.
-func (m MaxBuckets) Less(id BucketID) bool {
-	return uint(m) < uint(id)
-}
-
-// LessOrEqual проверяет, меньше или равно MaxBuckets значению BucketID.
-func (m MaxBuckets) LessOrEqual(id BucketID) bool {
-	return uint(m) <= uint(id)
-}
-
-// Validate проверяет, что BucketID находится в допустимом диапазоне [0, max).
-func (b BucketID) Validate(max MaxBuckets) error {
-	if uint(b) >= uint(max) {
-		return errors.New("bucket BucketID out of range")
+// ResolveID возвращает ручку для бакета с указанным ID.
+func (c *Client) ResolveID(id BucketID) (*Bucket, error) {
+	pool, schema, err := c.getPoolByBucket(id)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	return &Bucket{
+		client: c,
+		id:     id,
+		schema: schema,
+		pool:   pool,
+	}, nil
 }
 
-// Int возвращает BucketID как int (для совместимости с существующим кодом).
-func (b BucketID) Int() int {
-	return int(b)
-}
-
-// Uint возвращает BucketID как uint.
-func (b BucketID) Uint() uint {
-	return uint(b)
-}
-
-// FromInt создаёт BucketID из int с проверкой диапазона.
-func FromInt(id int, max MaxBuckets) (BucketID, error) {
-	if id < 0 {
-		return 0, errors.New("bucket BucketID must be non-negative")
+// ResolveKey возвращает ручку для бакета, вычисленного по ключу.
+func (c *Client) ResolveKey(key Prehasher) (*Bucket, error) {
+	if key == nil {
+		return nil, errors.New("prehasher key is nil")
 	}
-	b := BucketID(id)
-	if err := b.Validate(max); err != nil {
-		return 0, err
-	}
-	return b, nil
+	bucketID := BucketIdFromHash(key.Prehash(), c.config.Buckets)
+	return c.ResolveID(bucketID)
 }
 
-// Uint возвращает BucketID как uint.
-func (b MaxBuckets) Uint() uint {
-	return uint(b)
+// ID возвращает идентификатор бакета.
+func (b *Bucket) ID() BucketID {
+	return b.id
+}
+
+// Schema возвращает имя схемы бакета.
+func (b *Bucket) Schema() string {
+	return b.schema
+}
+
+// Exec выполняет запрос в бакете с подстановкой схемы.
+func (b *Bucket) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return b.pool.Exec(ctx, b.client.replaceSchema(sql, b.schema), args...)
+}
+
+// Query выполняет запрос в бакете с подстановкой схемы.
+func (b *Bucket) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return b.pool.Query(ctx, b.client.replaceSchema(sql, b.schema), args...)
+}
+
+// QueryRow выполняет запрос одной строки в бакете с подстановкой схемы.
+func (b *Bucket) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return b.pool.QueryRow(ctx, b.client.replaceSchema(sql, b.schema), args...)
+}
+
+// SendBatch отправляет батч в бакет. Входной батч не модифицируется.
+func (b *Bucket) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	if batch == nil {
+		return &batchResultsWithError{err: errNilBatch}
+	}
+	clone := cloneBatchWithSchema(batch, b.client, b.schema)
+	return b.pool.SendBatch(ctx, clone)
+}
+
+// Begin начинает транзакцию в бакете. Схема подставляется во все запросы транзакции.
+func (b *Bucket) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := b.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &wrapTx{tx: tx, schema: b.schema, client: b.client}, nil
+}
+
+// BeginTx начинает транзакцию с опциями в бакете.
+func (b *Bucket) BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := b.pool.BeginTx(ctx, txOptions)
+	if err != nil {
+		return nil, err
+	}
+	return &wrapTx{tx: tx, schema: b.schema, client: b.client}, nil
+}
+
+// cloneBatchWithSchema создаёт копию батча с подставленной схемой.
+// Исходный батч не изменяется, поэтому его можно безопасно переиспользовать
+// и отправлять в разные бакеты.
+func cloneBatchWithSchema(batch *pgx.Batch, client *Client, schema string) *pgx.Batch {
+	clone := &pgx.Batch{
+		QueuedQueries: make([]*pgx.QueuedQuery, len(batch.QueuedQueries)),
+	}
+	for i, q := range batch.QueuedQueries {
+		if q == nil {
+			continue
+		}
+		cp := *q
+		cp.SQL = client.replaceSchema(q.SQL, schema)
+		clone.QueuedQueries[i] = &cp
+	}
+	return clone
 }

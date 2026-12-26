@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -31,7 +30,7 @@ type testUserWithBucketID struct {
 
 type KeyShardID string
 
-// реализует PreHasher
+// реализует Prehasher
 func (u KeyShardID) Prehash() []byte {
 	return []byte(u)
 }
@@ -47,7 +46,7 @@ func setupTestClient(t *testing.T) setupTest {
 	dsn1 := os.Getenv("PG_SHARD_1_DSN")
 	dsn2 := os.Getenv("PG_SHARD_2_DSN")
 
-	cfg := &pgxs.Config{
+	cfg := pgxs.Config{
 		Buckets:      4,
 		SchemaPrefix: "bucket_",
 		Shards: []pgxs.Shard{
@@ -140,7 +139,7 @@ func TestClient_Exec(t *testing.T) {
 		}
 
 		// 1. Вставляем через клиент
-		_, err := setup.client.ExecPresher(t.Context(), want.ID,
+		_, err := setup.client.ExecPrehasher(t.Context(), want.ID,
 			`INSERT INTO {schema}.users (id, name, age) VALUES ($1, $2, $3)`,
 			want.ID, want.Name, want.Age)
 		require.NoError(t, err)
@@ -200,7 +199,7 @@ func TestClient_Query(t *testing.T) {
 
 		got := testUser{}
 
-		err := setup.client.QueryRowPresher(t.Context(), want.ID,
+		err := setup.client.QueryRowPrehasher(t.Context(), want.ID,
 			`SELECT id, name, age FROM {schema}.users WHERE id = $1`,
 			want.ID).Scan(&got.ID, &got.Name, &got.Age)
 		require.NoError(t, err)
@@ -270,10 +269,9 @@ func Test_Exec(t *testing.T) {
 	})
 }
 
-// Test_Query_NoRetriesForInvalidSQL проверяет, что при неповторяемой ошибке
-// (например, синтаксической ошибке SQLSTATE 42601) ретраев НЕ происходит,
-// даже если MaxAttempts > 1. Проверяется как с транзакцией, так и без неё.
-func Test_Query_NoRetriesForInvalidSQL(t *testing.T) {
+// Test_Query_InvalidSQL проверяет, что ошибка SQL возвращается вызывающей стороне
+// без внутренних повторов: библиотека не выполняет retry.
+func Test_Query_InvalidSQL(t *testing.T) {
 	dsn1 := os.Getenv("PG_SHARD_1_DSN")
 	dsn2 := os.Getenv("PG_SHARD_2_DSN")
 
@@ -284,7 +282,7 @@ func Test_Query_NoRetriesForInvalidSQL(t *testing.T) {
 			name = "without_tx"
 		}
 		t.Run(name, func(t *testing.T) {
-			cfg := &pgxs.Config{
+			cfg := pgxs.Config{
 				Buckets:      4,
 				SchemaPrefix: "bucket_",
 				Shards: []pgxs.Shard{
@@ -296,13 +294,6 @@ func Test_Query_NoRetriesForInvalidSQL(t *testing.T) {
 					{Bucket: 1, Shard: "shard_1"},
 					{Bucket: 2, Shard: "shard_2"},
 					{Bucket: 3, Shard: "shard_2"},
-				},
-				// Явно разрешаем 3 попытки — если ретраи ошибочно сработают,
-				// счётчик queryCalls будет больше len(users).
-				Retry: pgxs.RetryConfig{
-					MaxAttempts: 3,
-					BaseDelay:   10 * time.Millisecond,
-					MaxDelay:    50 * time.Millisecond,
 				},
 			}
 
@@ -327,8 +318,7 @@ func Test_Query_NoRetriesForInvalidSQL(t *testing.T) {
 				func(u testUser) []byte { return u.ID.Prehash() },
 				func(b pgxs.BucketID, u testUser) (string, []any) {
 					queryCalls++
-					// Заведомо невалидный SQL → SQLSTATE 42601 (syntax_error),
-					// который НЕ входит в список retryable.
+					// Заведомо невалидный SQL → SQLSTATE 42601 (syntax_error).
 					return `THIS IS INVALID SQL SYNTAX !!!`, nil
 				},
 				func(rows pgx.Rows) (string, error) {
@@ -341,11 +331,10 @@ func Test_Query_NoRetriesForInvalidSQL(t *testing.T) {
 			// Ошибка должна вернуться (валидный парсинг SQL не пройдёт).
 			require.Error(t, err)
 
-			// Ключевая проверка: queryCalls должен равняться числу элементов
-			// (по одному вызову на элемент за ЕДИНСТВЕННУЮ попытку).
-			// Если бы ретраи сработали, queryCalls был бы кратен len(users).
+			// queryCalls должен равняться числу элементов:
+			// по одному вызову callback'а на элемент, без внутренних повторов.
 			require.Equal(t, len(users), queryCalls,
-				"non-retryable syntax error must not trigger retries")
+				"syntax error must be returned without internal retries")
 		})
 	}
 }
@@ -720,7 +709,7 @@ func TestClient_ErrorHandling(t *testing.T) {
 	t.Run("QueryRow on non-existent key", func(t *testing.T) {
 		id := KeyShardID("unknown")
 		var name string
-		err := setup.client.QueryRowPresher(t.Context(), id,
+		err := setup.client.QueryRowPrehasher(t.Context(), id,
 			`SELECT name FROM {schema}.users WHERE id = $1`,
 			id).Scan(&name)
 		require.Error(t, err)

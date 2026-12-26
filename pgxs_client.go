@@ -2,39 +2,20 @@ package pgxs
 
 import (
 	"context"
-	"fmt"
 	"runtime"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type RetryPool interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
-	Begin(ctx context.Context) (pgx.Tx, error)
-	BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pgx.Tx, error)
-	Stat() *pgxpool.Stat
-	Ping(ctx context.Context) error
-	Acquire(ctx context.Context) (RetryConn, error)
-	Close()
-}
-
-// RetryConner — интерфейс для RetryConn.
-type RetryConn interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
-	Begin(ctx context.Context) (pgx.Tx, error)
-	BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pgx.Tx, error)
-	Release()
-}
+// Убеждаемся на этапе компиляции, что *Client реализует публичные интерфейсы.
+var (
+	_ BatchRunner = (*Client)(nil)
+	_ Sharder     = (*Client)(nil)
+	_ pgx.Tx      = (*wrapTx)(nil)
+)
 
 // Client – основной маршрутизатор запросов по шардам.
 type Client struct {
@@ -51,7 +32,7 @@ type Client struct {
 // ClientOption – функциональная опция для клиента.
 type ClientOption func(*Client)
 
-// WithMaxParallelQueries устанавливает максимальное число одновременных запросов при параллельным запросах.
+// WithConcurrency устанавливает максимальное число одновременных запросов при параллельных запросах.
 func WithConcurrency(n int) ClientOption {
 	return func(c *Client) {
 		if n > 0 {
@@ -81,6 +62,7 @@ func WithPoolOptions(opts ...PoolOption) ClientOption {
 	}
 }
 
+// DefaultConcurrency возвращает число одновременных шардов по умолчанию.
 func DefaultConcurrency(shards int) int {
 	gmp := runtime.GOMAXPROCS(0) // учитывает cgroup limits
 	want := min(max(gmp*2, 4), 8)
@@ -91,23 +73,20 @@ func DefaultConcurrency(shards int) int {
 }
 
 // New создаёт новый клиент с заданным конфигом и опциями.
-func New(ctx context.Context, cfg *Config, opts ...ClientOption) (*Client, error) {
+// Конфиг передаётся по значению и глубоко копируется (включая срезы Shards и
+// Mapping), поэтому последующие изменения исходной структуры не влияют на клиент.
+func New(ctx context.Context, cfg Config, opts ...ClientOption) (*Client, error) {
+	cfg = cfg.clone()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	mapping, err := newMapping(cfg)
+	mapping, err := newMapping(&cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	if cfg.Retry.MaxAttempts == 0 {
-		cfg.Retry.MaxAttempts = 1
-		cfg.Retry.BaseDelay = 0
-		cfg.Retry.MaxDelay = 0
-	}
-
 	c := &Client{
-		config:      cfg,
+		config:      &cfg,
 		mapping:     mapping,
 		concurrency: DefaultConcurrency(len(cfg.Shards)),
 		batchTx:     true,
@@ -116,7 +95,7 @@ func New(ctx context.Context, cfg *Config, opts ...ClientOption) (*Client, error
 	for _, opt := range opts {
 		opt(c)
 	}
-	wrapPool, err := newPool(ctx, cfg, c.poolOpts...)
+	wrapPool, err := newPool(ctx, &cfg, c.poolOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -135,19 +114,19 @@ func (c *Client) Close() {
 	c.wrapPool.Close()
 }
 
+// Stats возвращает статистику по пулам всех шардов.
+func (c *Client) Stats() map[string]*pgxpool.Stat {
+	return c.wrapPool.Stats()
+}
+
 // ---- Вспомогательные методы ----
 
 func (c *Client) resolve(bucketID BucketID) (shardName, schemaName string, err error) {
-	err = bucketID.Validate(c.config.Buckets)
-	if err != nil {
-		return "", "", fmt.Errorf("resolve bucket: %w", err)
-	}
-
-	shard, err := c.mapping.GetShard(bucketID)
+	shard, err := c.ShardFor(bucketID)
 	if err != nil {
 		return "", "", err
 	}
-	return shard, c.schemaNames[bucketID], nil
+	return shard, c.SchemaFor(bucketID), nil
 }
 
 func (c *Client) replaceSchema(sql, schema string) string {
@@ -157,7 +136,7 @@ func (c *Client) replaceSchema(sql, schema string) string {
 	return strings.ReplaceAll(sql, BucketPattern, schema)
 }
 
-func (c *Client) getPoolByBucket(bucketID BucketID) (RetryPool, string, error) {
+func (c *Client) getPoolByBucket(bucketID BucketID) (Pool, string, error) {
 	shard, schema, err := c.resolve(bucketID)
 	if err != nil {
 		return nil, "", err

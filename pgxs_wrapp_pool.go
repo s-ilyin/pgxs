@@ -10,7 +10,7 @@ import (
 )
 
 type WrapPool interface {
-	GetPool(shardName string) (RetryPool, error)
+	GetPool(shardName string) (Pool, error)
 	Stats() map[string]*pgxpool.Stat
 	Close()
 }
@@ -18,7 +18,7 @@ type WrapPool interface {
 // PoolManager управляет пулами соединений для всех шардов.
 type wrapPool struct {
 	mu     sync.RWMutex
-	pools  map[string]RetryPool // имя шарда -> пул
+	pools  map[string]Pool // имя шарда -> пул
 	config *Config
 	opts   []PoolOption // опции, применённые при создании
 }
@@ -81,7 +81,7 @@ func WithPoolConnConfig(fn func(*pgxpool.Config)) PoolOption {
 // Если какой-либо шард недоступен, возвращается ошибка, а все уже созданные пулы закрываются.
 func newPool(ctx context.Context, cfg *Config, opts ...PoolOption) (*wrapPool, error) {
 	pm := &wrapPool{
-		pools:  make(map[string]RetryPool, len(cfg.Shards)),
+		pools:  make(map[string]Pool, len(cfg.Shards)),
 		config: cfg,
 		opts:   opts,
 	}
@@ -113,15 +113,15 @@ func newPool(ctx context.Context, cfg *Config, opts ...PoolOption) (*wrapPool, e
 			return nil, fmt.Errorf("shard %s is not reachable: %w", shard.Name, err)
 		}
 
-		pm.pools[shard.Name] = NewRetryPool(pool, cfg.Retry)
+		pm.pools[shard.Name] = &pgxPool{Pool: pool}
 	}
 
 	return pm, nil
 }
 
-// GetPool возвращает pgxpool.Pool для указанного шарда.
+// GetPool возвращает пул для указанного шарда.
 // Если шард не найден, возвращает ошибку.
-func (wp *wrapPool) GetPool(shardName string) (RetryPool, error) {
+func (wp *wrapPool) GetPool(shardName string) (Pool, error) {
 	wp.mu.RLock()
 	defer wp.mu.RUnlock()
 
@@ -138,8 +138,8 @@ func (wp *wrapPool) Stats() map[string]*pgxpool.Stat {
 	defer wp.mu.RUnlock()
 
 	stats := make(map[string]*pgxpool.Stat, len(wp.pools))
-	for name, rp := range wp.pools {
-		stats[name] = rp.Stat()
+	for name, pool := range wp.pools {
+		stats[name] = pool.Stat()
 	}
 	return stats
 }
