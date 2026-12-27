@@ -43,8 +43,18 @@ func clientMocks(t *testing.T) *clientMock {
 		Buckets:      4,
 		SchemaPrefix: "bucket_",
 		Shards: []pgxs.Shard{
-			{Name: "shard_1", DSN: "postgres://localhost:5432/db1"},
-			{Name: "shard_2", DSN: "postgres://localhost:5432/db2"},
+			{
+				Name:      "shard_1",
+				MasterDSN: "postgres://localhost:5432/db1",
+				SyncDSN:   "postgres://localhost:5433/db1",
+				AsyncDSN:  "postgres://localhost:5434/db1",
+			},
+			{
+				Name:      "shard_2",
+				MasterDSN: "postgres://localhost:5432/db2",
+				SyncDSN:   "postgres://localhost:5433/db2",
+				AsyncDSN:  "postgres://localhost:5434/db2",
+			},
 		},
 	}
 	client := pgxs.NewTestClient(*cfg, mappingMock, wrapPoolMock)
@@ -115,7 +125,7 @@ func TestClient_getPoolByBucket(t *testing.T) {
 			GetShard(pgxs.BucketID(0)).
 			Return("shard_1", nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool("shard_1").
+			GetPool("shard_1", pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 
 		pool, schema, err := pgxs.GetPoolByBucketForTest(cm.Client, pgxs.BucketID(0))
@@ -145,7 +155,7 @@ func TestClient_getPoolByBucket(t *testing.T) {
 			GetShard(pgxs.BucketID(0)).
 			Return("shard_1", nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool("shard_1").
+			GetPool("shard_1", pgxs.RoleMaster).
 			Return(nil, assert.AnError)
 
 		pool, _, err := pgxs.GetPoolByBucketForTest(cm.Client, pgxs.BucketID(0))

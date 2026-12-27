@@ -5,12 +5,13 @@ import (
 	"strconv"
 )
 
+// BucketPattern — плейсхолдер имени схемы бакета в SQL-запросах.
 const BucketPattern = "{schema}"
 
-// BucketID представляет номер бакета (схемы) - bucket id.
+// BucketID — номер бакета (схемы).
 type BucketID uint
 
-// MaxBucketID представляет максимальное количество бакетов в кластере.
+// MaxBucketID — максимальное количество бакетов в кластере.
 type MaxBucketID uint
 
 // String возвращает строковое представление BucketID.
@@ -18,23 +19,22 @@ func (b BucketID) String() string {
 	return strconv.Itoa(int(b))
 }
 
-// Greater проверяет, превышает ли MaxBucketID значение BucketID.
-// Возвращает true, если max > id.
+// Greater сообщает, что MaxBucketID строго больше значения BucketID.
 func (m MaxBucketID) Greater(id BucketID) bool {
 	return uint(m) > uint(id)
 }
 
-// GreaterOrEqual проверяет, больше или равно MaxBucketID значению BucketID.
+// GreaterOrEqual сообщает, что MaxBucketID больше или равно значению BucketID.
 func (m MaxBucketID) GreaterOrEqual(id BucketID) bool {
 	return uint(m) >= uint(id)
 }
 
-// Less проверяет, меньше ли MaxBucketID значения BucketID.
+// Less сообщает, что MaxBucketID строго меньше значения BucketID.
 func (m MaxBucketID) Less(id BucketID) bool {
 	return uint(m) < uint(id)
 }
 
-// LessOrEqual проверяет, меньше или равно MaxBucketID значению BucketID.
+// LessOrEqual сообщает, что MaxBucketID меньше или равно значению BucketID.
 func (m MaxBucketID) LessOrEqual(id BucketID) bool {
 	return uint(m) <= uint(id)
 }
@@ -52,12 +52,12 @@ func (b BucketID) Int() int {
 	return int(b)
 }
 
-// Int32 возвращает BucketID как int (для совместимости с существующим кодом).
+// Int32 возвращает BucketID как int32 (для совместимости с существующим кодом).
 func (b BucketID) Int32() int32 {
 	return int32(b)
 }
 
-// Int64 возвращает BucketID как int (для совместимости с существующим кодом).
+// Int64 возвращает BucketID как int64 (для совместимости с существующим кодом).
 func (b BucketID) Int64() int64 {
 	return int64(b)
 }
@@ -79,7 +79,7 @@ func FromInt(id int, max MaxBucketID) (BucketID, error) {
 	return b, nil
 }
 
-// Uint возвращает BucketID как uint.
+// Uint возвращает MaxBucketID как uint.
 func (b MaxBucketID) Uint() uint {
 	return uint(b)
 }

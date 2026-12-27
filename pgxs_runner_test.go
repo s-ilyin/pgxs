@@ -26,7 +26,7 @@ func TestClient_RunBatch(t *testing.T) {
 		cm := clientMocks(t)
 		cm.setBatchTx(true)
 
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().Acquire(mock.Anything).Return(cm.connMock, nil)
 		cm.connMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil)
 		cm.pgxTxMock.EXPECT().
@@ -54,7 +54,7 @@ func TestClient_RunBatch(t *testing.T) {
 		cm := clientMocks(t)
 		cm.setBatchTx(false)
 
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().Acquire(mock.Anything).Return(cm.connMock, nil)
 		cm.connMock.EXPECT().
 			SendBatch(mock.Anything, mock.Anything).
@@ -74,7 +74,7 @@ func TestClient_RunBatch(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
 
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(nil, assert.AnError)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(nil, assert.AnError)
 
 		err := cm.RunBatch(t.Context(), "shard_1", newBatch, func(pgx.BatchResults, int) error { return nil })
 		require.Error(t, err)
@@ -85,7 +85,7 @@ func TestClient_RunBatch(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
 
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().Acquire(mock.Anything).Return(nil, assert.AnError)
 
 		err := cm.RunBatch(t.Context(), "shard_1", newBatch, func(pgx.BatchResults, int) error { return nil })
@@ -98,7 +98,7 @@ func TestClient_RunBatch(t *testing.T) {
 		cm := clientMocks(t)
 		cm.setBatchTx(true)
 
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().Acquire(mock.Anything).Return(cm.connMock, nil)
 		cm.connMock.EXPECT().Begin(mock.Anything).Return(nil, assert.AnError)
 		cm.connMock.EXPECT().Release()
@@ -113,7 +113,7 @@ func TestClient_RunBatch(t *testing.T) {
 		cm := clientMocks(t)
 		cm.setBatchTx(true)
 
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().Acquire(mock.Anything).Return(cm.connMock, nil)
 		cm.connMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil)
 		cm.pgxTxMock.EXPECT().SendBatch(mock.Anything, mock.Anything).Return(cm.pgxBatchResultMock)
@@ -138,7 +138,7 @@ func TestClient_RunBatch(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().Acquire(mock.Anything).Return(cm.connMock, nil)
 		cm.connMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil)
 		cm.pgxTxMock.EXPECT().SendBatch(mock.Anything, mock.Anything).Return(cm.pgxBatchResultMock)
@@ -163,7 +163,7 @@ func TestClient_RunBatch(t *testing.T) {
 		cm := clientMocks(t)
 		cm.setBatchTx(true)
 
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().Acquire(mock.Anything).Return(cm.connMock, nil)
 		cm.connMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil)
 		cm.pgxTxMock.EXPECT().SendBatch(mock.Anything, mock.Anything).Return(cm.pgxBatchResultMock)
@@ -181,7 +181,7 @@ func TestClient_RunBatch(t *testing.T) {
 		cm := clientMocks(t)
 		cm.setBatchTx(true)
 
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().Acquire(mock.Anything).Return(cm.connMock, nil)
 		cm.connMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil)
 		cm.pgxTxMock.EXPECT().SendBatch(mock.Anything, mock.Anything).Return(cm.pgxBatchResultMock)

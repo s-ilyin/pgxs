@@ -53,8 +53,9 @@ func (s ClientState) String() string {
 }
 
 // clientLifecycle хранит синхронизацию и счётчики жизненного цикла клиента.
-// Нулевое значение соответствует открытому клиенту (StateOpen), поэтому
-// тестовые клиенты, созданные литералом, не требуют явной инициализации.
+// Нулевое значение соответствует открытому клиенту (StateOpen).
+// Указатель на clientLifecycle разделяется корневым клиентом и его
+// role-bound представлениями из WithRole.
 type clientLifecycle struct {
 	// mu защищает state, inFlight, drainedCh и closedCh.
 	// Важно: под этим мьютексом никогда не выполняются блокирующие операции
@@ -207,7 +208,7 @@ func (c *Client) startClose() chan struct{} {
 //     ErrClientClosed, уже начатые операции продолжают работу.
 //  3. Ждёт завершения всех in-flight операций (leases) или отмены ctx.
 //  4. После завершения in-flight операций запускает закрытие пулов всех шардов
-//     (параллельно) и ждёт его завершения или отмены ctx.
+//     и ролей (параллельно) и ждёт его завершения или отмены ctx.
 //
 // Если ctx истёк на этапе ожидания in-flight операций, Shutdown запускает
 // закрытие пулов в фоновом режиме и возвращает ctx.Err(). Пулы при этом
@@ -218,6 +219,7 @@ func (c *Client) startClose() chan struct{} {
 //
 // Shutdown идемпотентен и безопасен для конкурентных вызовов: все вызовы
 // разделяют одни и те же каналы drainedCh/closedCh и один вызов wrapPool.Close().
+// Вызов на представлении из WithRole останавливает общий базовый клиент.
 func (c *Client) Shutdown(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -282,8 +284,8 @@ func (c *Client) InFlight() int {
 }
 
 // ensureOpen быстро проверяет, что клиент принимает новые операции.
-// Используется в методах, которые только резолвят бакет/пул и не выполняют
-// сам запрос (ResolveID, ResolveKey).
+// Используется при резолве бакета/пула (bucketTargetForRole, resolveKeyForRole),
+// когда сам запрос ещё не выполняется.
 func (c *Client) ensureOpen() error {
 	c.lifecycle.mu.Lock()
 	defer c.lifecycle.mu.Unlock()
@@ -343,7 +345,7 @@ type leasedRow struct {
 
 // Scan выполняет сканирование строки и ровно один раз завершает наблюдаемую
 // операцию и освобождает lease. Defer гарантирует освобождение lease даже при
-// панике в нижележащем Scan.
+// панике в нижележащем Scan; в этом случае finish получает nil-ошибку.
 func (r *leasedRow) Scan(dest ...any) (err error) {
 	defer func() {
 		r.once.Do(func() {

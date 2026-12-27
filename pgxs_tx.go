@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// wrapTx внутренняя реализация pgx.Tx с подстановкой схемы.
+// wrapTx — внутренняя реализация pgx.Tx с подстановкой схемы и наблюдаемостью.
 //
 // lease — lifecycle-lease внешней транзакции, полученный в Bucket.Begin/BeginTx.
 // Он удерживается до Commit или Rollback и освобождается ровно один раз.
@@ -20,22 +20,27 @@ type wrapTx struct {
 	client *Client
 	shard  string
 	bucket BucketID
+	role   ClusterRole
 	lease  *clientLease
 }
 
+// operationInfo собирает метаданные операции транзакции для Observer.
 func (t *wrapTx) operationInfo(op Operation) OperationInfo {
 	return OperationInfo{
 		Operation: op,
 		Shard:     t.shard,
 		Bucket:    t.bucket,
 		Schema:    t.schema,
+		Role:      t.role,
 	}
 }
 
+// startOperation запускает наблюдение операции транзакции через Observer клиента.
 func (t *wrapTx) startOperation(ctx context.Context, op Operation) (context.Context, func(error)) {
 	return t.client.startOperation(ctx, t.operationInfo(op))
 }
 
+// Exec выполняет запрос в транзакции с подстановкой схемы.
 func (t *wrapTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	sql = t.client.replaceSchema(sql, t.schema)
 	ctx, finish := t.startOperation(ctx, OpExec)
@@ -44,6 +49,7 @@ func (t *wrapTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comm
 	return tag, err
 }
 
+// Query выполняет запрос с чтением строк в транзакции с подстановкой схемы.
 func (t *wrapTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	sql = t.client.replaceSchema(sql, t.schema)
 	ctx, finish := t.startOperation(ctx, OpQuery)
@@ -52,6 +58,8 @@ func (t *wrapTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, 
 	return rows, err
 }
 
+// QueryRow выполняет запрос одной строки в транзакции с подстановкой схемы.
+// Операция в Observer завершается при вызове Scan у результата.
 func (t *wrapTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	sql = t.client.replaceSchema(sql, t.schema)
 	return t.client.observedQueryRow(ctx, t.operationInfo(OpQueryRow), func(ctx context.Context) pgx.Row {
@@ -76,6 +84,7 @@ func (t *wrapTx) Begin(ctx context.Context) (pgx.Tx, error) {
 		client: t.client,
 		shard:  t.shard,
 		bucket: t.bucket,
+		role:   t.role,
 	}, nil
 }
 
@@ -98,6 +107,7 @@ func (t *wrapTx) Rollback(ctx context.Context) error {
 	return err
 }
 
+// Conn возвращает нижележащее соединение pgx.
 func (t *wrapTx) Conn() *pgx.Conn {
 	return t.tx.Conn()
 }
@@ -118,6 +128,7 @@ func (t *wrapTx) CopyFrom(ctx context.Context, tableName pgx.Identifier, columnN
 	return n, err
 }
 
+// LargeObjects возвращает интерфейс больших объектов нижележащей транзакции.
 func (t *wrapTx) LargeObjects() pgx.LargeObjects {
 	return t.tx.LargeObjects()
 }
@@ -132,7 +143,8 @@ func (t *wrapTx) Prepare(ctx context.Context, name, sql string) (*pgconn.Stateme
 }
 
 // SendBatch отправляет батч с подстановкой схемы. Входной батч не модифицируется.
-// При включённом Observer операция завершается при вызове Close у результата.
+// При включённом Observer операция завершается при вызове Close у результата,
+// а для nil-батча — сразу с errNilBatch.
 func (t *wrapTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
 	if b == nil {
 		if t.client.hasObserver() {

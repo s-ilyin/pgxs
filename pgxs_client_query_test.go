@@ -27,7 +27,7 @@ func TestClient_ExecBucket(t *testing.T) {
 			GetShard(pgxs.BucketID(0)).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			Exec(mock.Anything, `INSERT INTO bucket_0.users (name) VALUES ($1)`, mock.Anything).
@@ -46,7 +46,7 @@ func TestClient_ExecBucket(t *testing.T) {
 			GetShard(pgxs.BucketID(0)).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(nil, assert.AnError)
 
 		_, err := cm.ExecBucket(t.Context(), 0, `INSERT INTO {schema}.users (name) VALUES ($1)`, "Alice")
@@ -75,7 +75,7 @@ func TestClient_ExecBucket(t *testing.T) {
 			GetShard(pgxs.BucketID(0)).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			Exec(mock.Anything, `INSERT INTO bucket_0.users (name) VALUES ($1)`, mock.Anything).
@@ -101,7 +101,7 @@ func TestClient_QueryBucket(t *testing.T) {
 			GetShard(pgxs.BucketID(1)).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			Query(mock.Anything, `SELECT id FROM bucket_1.users WHERE name = $1`, mock.Anything).
@@ -120,7 +120,7 @@ func TestClient_QueryBucket(t *testing.T) {
 			GetShard(pgxs.BucketID(1)).
 			Return("", nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(nil, assert.AnError)
 
 		_, err := cm.QueryBucket(t.Context(), 1, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
@@ -149,7 +149,7 @@ func TestClient_QueryBucket(t *testing.T) {
 			GetShard(pgxs.BucketID(1)).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			Query(mock.Anything, `SELECT id FROM bucket_1.users WHERE name = $1`, mock.Anything).
@@ -183,7 +183,7 @@ func TestClient_QueryRowBucket(t *testing.T) {
 			GetShard(pgxs.BucketID(1)).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			QueryRow(mock.Anything, `SELECT id FROM bucket_1.users WHERE name = $1`, mock.Anything).
@@ -206,7 +206,7 @@ func TestClient_QueryRowBucket(t *testing.T) {
 			GetShard(pgxs.BucketID(1)).
 			Return("", nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(nil, assert.AnError)
 
 		row := cm.QueryRowBucket(t.Context(), 1, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
@@ -248,7 +248,7 @@ func TestClient_ExecPrehasher(t *testing.T) {
 			GetShard(mock.Anything).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			// BucketID == 2 вычисляется хеш-функцией. Поэтому подставляем сразу bucket_2.
@@ -271,7 +271,7 @@ func TestClient_ExecPrehasher(t *testing.T) {
 			GetShard(mock.Anything).
 			Return("", nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(nil, assert.AnError)
 
 		_, err := cm.ExecPrehasher(t.Context(), key, `INSERT INTO {schema}.users (name) VALUES ($1)`, "Alice")
@@ -304,7 +304,7 @@ func TestClient_ExecPrehasher(t *testing.T) {
 			GetShard(mock.Anything).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			// BucketID == 2 вычисляется хеш-функцией. Поэтому подставляем сразу bucket_2.
@@ -331,7 +331,7 @@ func TestClient_QueryPrehasher(t *testing.T) {
 			GetShard(mock.Anything).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			Query(mock.Anything, `SELECT id FROM bucket_2.users WHERE name = $1`, mock.Anything).
@@ -352,7 +352,7 @@ func TestClient_QueryPrehasher(t *testing.T) {
 			GetShard(mock.Anything).
 			Return("", nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(nil, assert.AnError)
 
 		_, err := cm.QueryPrehasher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
@@ -385,7 +385,7 @@ func TestClient_QueryPrehasher(t *testing.T) {
 			GetShard(mock.Anything).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			Query(mock.Anything, `SELECT id FROM bucket_2.users WHERE name = $1`, mock.Anything).
@@ -422,7 +422,7 @@ func TestClient_QueryRowPrehasher(t *testing.T) {
 			GetShard(mock.Anything).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			QueryRow(mock.Anything, `SELECT id FROM bucket_2.users WHERE name = $1`, mock.Anything).
@@ -447,7 +447,7 @@ func TestClient_QueryRowPrehasher(t *testing.T) {
 			GetShard(mock.Anything).
 			Return("", nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(nil, assert.AnError)
 
 		row := cm.QueryRowPrehasher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")

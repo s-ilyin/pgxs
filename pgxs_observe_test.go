@@ -67,7 +67,7 @@ func resolveBucket(t *testing.T, cm *clientMock, id pgxs.BucketID) *pgxs.Bucket 
 	t.Helper()
 
 	cm.mappingMock.EXPECT().GetShard(id).Return("shard_1", nil).Once()
-	cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil).Once()
+	cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil).Once()
 
 	b, err := cm.ResolveID(id)
 	require.NoError(t, err)
@@ -115,6 +115,7 @@ func TestObserver_BucketOperations(t *testing.T) {
 			Shard:     "shard_1",
 			Bucket:    1,
 			Schema:    "bucket_1",
+			Role:      pgxs.RoleMaster,
 		}, events[0].info)
 		require.NoError(t, events[0].err)
 		require.Equal(t, 1, events[0].finishes)
@@ -686,7 +687,7 @@ func TestObserver_RunBatch(t *testing.T) {
 		pgxs.WithObserver(o)(cm.Client)
 		cm.setBatchTx(true)
 
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil).Once()
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil).Once()
 		cm.poolMock.EXPECT().Acquire(mock.Anything).Return(cm.connMock, nil).Once()
 		cm.connMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil).Once()
 		cm.pgxTxMock.EXPECT().SendBatch(mock.Anything, mock.Anything).Return(cm.pgxBatchResultMock).Once()
@@ -708,6 +709,7 @@ func TestObserver_RunBatch(t *testing.T) {
 		require.Equal(t, pgxs.OperationInfo{
 			Operation: pgxs.OpBatch,
 			Shard:     "shard_1",
+			Role:      pgxs.RoleMaster,
 			BatchSize: 1,
 		}, events[0].info)
 		require.NoError(t, events[0].err)
@@ -721,7 +723,7 @@ func TestObserver_RunBatch(t *testing.T) {
 		pgxs.WithObserver(o)(cm.Client)
 		cm.setBatchTx(true)
 
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil).Once()
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil).Once()
 		cm.poolMock.EXPECT().Acquire(mock.Anything).Return(cm.connMock, nil).Once()
 		cm.connMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil).Once()
 		cm.pgxTxMock.EXPECT().SendBatch(mock.Anything, mock.Anything).Return(cm.pgxBatchResultMock).Once()
@@ -750,7 +752,7 @@ func TestObserver_RunBatch(t *testing.T) {
 		pgxs.WithObserver(o)(cm.Client)
 		cm.setBatchTx(true)
 
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil).Once()
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil).Once()
 		cm.poolMock.EXPECT().Acquire(mock.Anything).Return(cm.connMock, nil).Once()
 		cm.connMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil).Once()
 		cm.pgxTxMock.EXPECT().SendBatch(mock.Anything, mock.Anything).Return(cm.pgxBatchResultMock).Once()
@@ -774,7 +776,7 @@ func TestObserver_RunBatch(t *testing.T) {
 		o := &testObserver{}
 		pgxs.WithObserver(o)(cm.Client)
 
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(nil, assert.AnError).Once()
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(nil, assert.AnError).Once()
 
 		err := cm.RunBatch(t.Context(), "shard_1", newBatch, func(pgx.BatchResults, int) error { return nil })
 		require.ErrorIs(t, err, assert.AnError)
@@ -802,7 +804,7 @@ func TestObserver_RunBatch(t *testing.T) {
 		hasValue := mock.MatchedBy(func(ctx context.Context) bool {
 			return ctx.Value(observeCtxKey{}) == "observed"
 		})
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil).Once()
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil).Once()
 		cm.poolMock.EXPECT().Acquire(hasValue).Return(cm.connMock, nil).Once()
 		cm.connMock.EXPECT().SendBatch(hasValue, mock.Anything).Return(cm.pgxBatchResultMock).Once()
 		cm.pgxBatchResultMock.EXPECT().Close().Return(nil).Once()
@@ -821,7 +823,7 @@ func TestObserver_RunBatch(t *testing.T) {
 		pgxs.WithObserver(o)(cm.Client)
 		cm.setBatchTx(true)
 
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil).Once()
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil).Once()
 		cm.poolMock.EXPECT().Acquire(mock.Anything).Return(cm.connMock, nil).Once()
 		cm.connMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil).Once()
 		cm.pgxTxMock.EXPECT().SendBatch(mock.Anything, mock.Anything).Return(cm.pgxBatchResultMock).Once()
@@ -852,8 +854,8 @@ func TestClient_Ping(t *testing.T) {
 		pgxs.WithObserver(o)(cm.Client)
 
 		pool2 := mocks.NewPoolMock(t)
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil).Once()
-		cm.wrapPoolMock.EXPECT().GetPool("shard_2").Return(pool2, nil).Once()
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil).Once()
+		cm.wrapPoolMock.EXPECT().GetPool("shard_2", pgxs.RoleMaster).Return(pool2, nil).Once()
 		cm.poolMock.EXPECT().Ping(mock.Anything).Return(nil).Once()
 		pool2.EXPECT().Ping(mock.Anything).Return(nil).Once()
 
@@ -882,8 +884,8 @@ func TestClient_Ping(t *testing.T) {
 
 		pingErr := errors.New("shard_1 ping failed")
 		poolErr := errors.New("shard_2 pool missing")
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil).Once()
-		cm.wrapPoolMock.EXPECT().GetPool("shard_2").Return(nil, poolErr).Once()
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil).Once()
+		cm.wrapPoolMock.EXPECT().GetPool("shard_2", pgxs.RoleMaster).Return(nil, poolErr).Once()
 		cm.poolMock.EXPECT().Ping(mock.Anything).Return(pingErr).Once()
 
 		err := cm.Ping(t.Context())
@@ -920,8 +922,8 @@ func TestClient_Ping(t *testing.T) {
 
 		pool2 := mocks.NewPoolMock(t)
 		pingErr := errors.New("ping failed")
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil).Once()
-		cm.wrapPoolMock.EXPECT().GetPool("shard_2").Return(pool2, nil).Once()
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil).Once()
+		cm.wrapPoolMock.EXPECT().GetPool("shard_2", pgxs.RoleMaster).Return(pool2, nil).Once()
 		cm.poolMock.EXPECT().Ping(mock.Anything).Return(pingErr).Once()
 		pool2.EXPECT().Ping(mock.Anything).Return(nil).Once()
 

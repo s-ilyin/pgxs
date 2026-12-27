@@ -16,7 +16,7 @@ func mustBucket(t *testing.T, cm *clientMock, id pgxs.BucketID) *pgxs.Bucket {
 	t.Helper()
 
 	cm.mappingMock.EXPECT().GetShard(id).Return("shard_1", nil)
-	cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+	cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 
 	b, err := cm.ResolveID(id)
 	require.NoError(t, err)
@@ -196,7 +196,7 @@ func TestClient_BeginFuncs(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
 		cm.mappingMock.EXPECT().GetShard(pgxs.BucketID(1)).Return("shard_1", nil)
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil)
 		cm.pgxTxMock.EXPECT().Commit(mock.Anything).Return(nil)
 
@@ -215,7 +215,7 @@ func TestClient_BeginFuncs(t *testing.T) {
 		cm := clientMocks(t)
 		opts := pgx.TxOptions{IsoLevel: pgx.Serializable}
 		cm.mappingMock.EXPECT().GetShard(pgxs.BucketID(1)).Return("shard_1", nil)
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().BeginTx(mock.Anything, opts).Return(cm.pgxTxMock, nil)
 		cm.pgxTxMock.EXPECT().Commit(mock.Anything).Return(nil)
 
@@ -232,7 +232,7 @@ func TestClient_BeginFuncs(t *testing.T) {
 		key := testPrehasher("user_key")
 		bucketID := pgxs.BucketIdFromHash(key.Prehash(), cm.config.Buckets)
 		cm.mappingMock.EXPECT().GetShard(bucketID).Return("shard_1", nil)
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil)
 		cm.pgxTxMock.EXPECT().Commit(mock.Anything).Return(nil)
 
@@ -253,7 +253,7 @@ func TestClient_BeginFuncs(t *testing.T) {
 		bucketID := pgxs.BucketIdFromHash(key.Prehash(), cm.config.Buckets)
 		opts := pgx.TxOptions{IsoLevel: pgx.Serializable}
 		cm.mappingMock.EXPECT().GetShard(bucketID).Return("shard_1", nil)
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().BeginTx(mock.Anything, opts).Return(cm.pgxTxMock, nil)
 		cm.pgxTxMock.EXPECT().Commit(mock.Anything).Return(nil)
 

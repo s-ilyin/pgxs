@@ -38,10 +38,23 @@ type BatchRunner interface {
 	) error
 }
 
-// RunBatch реализует BatchRunner.
+// RunBatch реализует BatchRunner и выполняет батч на роли этого клиента.
+// Для корневого *Client это RoleMaster; для представления из WithRole — его роль.
 func (c *Client) RunBatch(
 	ctx context.Context,
 	shard string,
+	build func(*pgx.Batch),
+	consume func(br pgx.BatchResults, batchLen int) error,
+) error {
+	return c.runBatch(ctx, shard, c.role, build, consume)
+}
+
+// runBatch выполняет батч на указанном шарде и роли: при необходимости
+// открывает транзакцию, отправляет батч и передаёт результаты в consume.
+func (c *Client) runBatch(
+	ctx context.Context,
+	shard string,
+	role ClusterRole,
 	build func(*pgx.Batch),
 	consume func(br pgx.BatchResults, batchLen int) error,
 ) (retErr error) {
@@ -71,6 +84,7 @@ func (c *Client) RunBatch(
 	ctx, finish := c.startOperation(ctx, OperationInfo{
 		Operation: OpBatch,
 		Shard:     shard,
+		Role:      role,
 		BatchSize: batch.Len(),
 	})
 	defer func() {
@@ -81,7 +95,7 @@ func (c *Client) RunBatch(
 		finish(retErr)
 	}()
 
-	pool, err := c.wrapPool.GetPool(shard)
+	pool, err := c.wrapPool.GetPool(shard, role)
 	if err != nil {
 		return fmt.Errorf("get pool for shard %s: %w", shard, err)
 	}

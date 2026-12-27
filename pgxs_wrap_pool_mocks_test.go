@@ -20,7 +20,7 @@ func TestWrapPool_GetPool(t *testing.T) {
 			"shard_1": mockPool,
 		})
 
-		pool, err := wp.GetPool("shard_1")
+		pool, err := wp.GetPool("shard_1", pgxs.RoleMaster)
 		require.NoError(t, err)
 		require.Same(t, mockPool, pool)
 	})
@@ -29,7 +29,7 @@ func TestWrapPool_GetPool(t *testing.T) {
 		t.Parallel()
 		wp := pgxs.NewWrapPoolForTest(map[string]pgxs.Pool{})
 
-		pool, err := wp.GetPool("unknown")
+		pool, err := wp.GetPool("unknown", pgxs.RoleMaster)
 		require.Error(t, err)
 		require.Nil(t, pool)
 		require.Contains(t, err.Error(), `shard "unknown" not found`)

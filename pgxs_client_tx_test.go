@@ -23,7 +23,7 @@ func TestClient_BeginBucket(t *testing.T) {
 			GetShard(bucketID).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			Begin(mock.Anything).
@@ -47,7 +47,7 @@ func TestClient_BeginBucket(t *testing.T) {
 			GetShard(pgxs.BucketID(0)).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(nil, assert.AnError)
 
 		_, err := cm.BeginBucket(t.Context(), 0)
@@ -76,7 +76,7 @@ func TestClient_BeginBucket(t *testing.T) {
 			GetShard(pgxs.BucketID(0)).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			Begin(mock.Anything).
@@ -111,7 +111,7 @@ func TestClient_BeginTxPrehasher(t *testing.T) {
 		opts := pgx.TxOptions{IsoLevel: pgx.Serializable}
 
 		cm.mappingMock.EXPECT().GetShard(bucketID).Return(mock.Anything, nil)
-		cm.wrapPoolMock.EXPECT().GetPool(mock.Anything).Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool(mock.Anything, pgxs.RoleMaster).Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().BeginTx(mock.Anything, opts).Return(cm.pgxTxMock, nil)
 
 		tx, err := cm.BeginTxPrehasher(t.Context(), key, opts)
@@ -148,7 +148,7 @@ func TestClient_BeginPrehasher(t *testing.T) {
 			GetShard(bucketID).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			Begin(mock.Anything).
@@ -173,7 +173,7 @@ func TestClient_BeginPrehasher(t *testing.T) {
 			GetShard(bucketID).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(nil, assert.AnError)
 
 		_, err := cm.BeginPrehasher(t.Context(), key)
@@ -206,7 +206,7 @@ func TestClient_BeginPrehasher(t *testing.T) {
 			GetShard(bucketID).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			Begin(mock.Anything).

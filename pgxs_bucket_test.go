@@ -19,7 +19,7 @@ func TestClient_BucketHandle(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
 		cm.mappingMock.EXPECT().GetShard(pgxs.BucketID(1)).Return("shard_1", nil)
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 
 		b, err := cm.ResolveID(1)
 		require.NoError(t, err)
@@ -52,7 +52,7 @@ func TestClient_BucketHandle(t *testing.T) {
 		bucket := pgxs.BucketIdFromHash(key.Prehash(), cm.config.Buckets)
 
 		cm.mappingMock.EXPECT().GetShard(bucket).Return("shard_1", nil)
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 
 		b, err := cm.ResolveKey(key)
 		require.NoError(t, err)
@@ -72,7 +72,7 @@ func TestClient_BucketHandle(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
 		cm.mappingMock.EXPECT().GetShard(pgxs.BucketID(0)).Return("shard_1", nil)
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			Exec(mock.Anything, `INSERT INTO bucket_0.users (name) VALUES ($1)`, mock.Anything).
 			Return(pgconn.NewCommandTag("INSERT 1"), nil)
@@ -88,7 +88,7 @@ func TestClient_BucketHandle(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
 		cm.mappingMock.EXPECT().GetShard(pgxs.BucketID(0)).Return("shard_1", nil)
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil)
 
 		b, err := cm.ResolveID(0)
@@ -105,9 +105,9 @@ func TestClient_BucketHandle(t *testing.T) {
 		cm := clientMocks(t)
 
 		cm.mappingMock.EXPECT().GetShard(pgxs.BucketID(0)).Return("shard_1", nil)
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 		cm.mappingMock.EXPECT().GetShard(pgxs.BucketID(1)).Return("shard_1", nil)
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 
 		br1 := mocks.NewPgxBatchResultsMock(t)
 		br2 := mocks.NewPgxBatchResultsMock(t)
@@ -142,7 +142,7 @@ func TestClient_BucketHandle(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
 		cm.mappingMock.EXPECT().GetShard(pgxs.BucketID(0)).Return("shard_1", nil)
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil)
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 
 		b, err := cm.ResolveID(0)
 		require.NoError(t, err)

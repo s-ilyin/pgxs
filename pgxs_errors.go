@@ -120,7 +120,7 @@ func IsRetryable(err error) bool {
 // строку.
 //
 // Для мультишардовой ошибки с несколькими SQLSTATE-ошибками функция вернёт
-// первый найденный код; для разбора по шардам используйте MultiShardError.Shards
+// первый найденный код; для разбора по шардам используйте MultiShardError.Shards()
 // или BatchResults.
 func SQLState(err error) string {
 	if err == nil {
@@ -306,6 +306,9 @@ func combineErrorKinds(a, b ErrorKind) ErrorKind {
 	return a
 }
 
+// errorKindPriority задаёт приоритет категорий при объединении: чем больше
+// значение, тем консервативнее категория. Неизвестные значения приравниваются
+// к ErrorKindUnknown.
 func errorKindPriority(k ErrorKind) int {
 	switch k {
 	case ErrorKindNone:

@@ -22,12 +22,13 @@ func NewTestClient(cfg Config, mapping Mapping, wrapPool WrapPool) *Client {
 		wrapPool:    wrapPool,
 		concurrency: 2,
 		schemaNames: schemaNames,
+		lifecycle:   &clientLifecycle{},
 	}
 }
 
 // NewTestClientWithReplacer создаёт Client с кастомной заменой схемы для тестов.
 func NewTestClientWithReplacer(replacer func(sql, schema string) string) *Client {
-	return &Client{schemaReplacer: replacer}
+	return &Client{schemaReplacer: replacer, lifecycle: &clientLifecycle{}}
 }
 
 // SetBatchTxForTest устанавливает batchTx для тестов.
@@ -42,7 +43,7 @@ func GetPoolByBucketForTest(c *Client, bucketID BucketID) (Pool, string, error) 
 
 // NewWrapTxForTest создаёт wrapTx для тестов.
 func NewWrapTxForTest(tx pgx.Tx, schema string, client *Client) pgx.Tx {
-	return &wrapTx{tx: tx, schema: schema, client: client}
+	return &wrapTx{tx: tx, schema: schema, client: client, role: RoleMaster}
 }
 
 // UnwrapTxForTest возвращает внутреннюю транзакцию и схему wrapTx.
@@ -54,14 +55,58 @@ func UnwrapTxForTest(tx pgx.Tx) (pgx.Tx, string, bool) {
 	return w.tx, w.schema, true
 }
 
-// NewWrapPoolForTest создаёт wrapPool с заданными пулами для тестов.
+// NewWrapPoolForTest создаёт wrapPool с заданными мастер-пулами для тестов.
 func NewWrapPoolForTest(pools map[string]Pool) WrapPool {
-	return &wrapPool{pools: pools}
+	return &wrapPool{pools: masterPoolMap(pools)}
 }
 
-// WrapPoolPoolsForTest возвращает карту пулов wrapPool для тестов.
+// NewWrapPoolForRolesTest создаёт wrapPool с пулами для нескольких ролей.
+func NewWrapPoolForRolesTest(pools map[ClusterRole]map[string]Pool) WrapPool {
+	all := make(map[poolKey]Pool)
+	for role, byShard := range pools {
+		for shard, pool := range byShard {
+			all[poolKey{shard: shard, role: role}] = pool
+		}
+	}
+	return &wrapPool{pools: all}
+}
+
+func masterPoolMap(pools map[string]Pool) map[poolKey]Pool {
+	out := make(map[poolKey]Pool, len(pools))
+	for shard, pool := range pools {
+		out[poolKey{shard: shard, role: RoleMaster}] = pool
+	}
+	return out
+}
+
+// WrapPoolPoolsForTest возвращает карту мастер-пулов wrapPool для тестов.
 func WrapPoolPoolsForTest(wp WrapPool) map[string]Pool {
-	return wp.(*wrapPool).pools
+	p, ok := wp.(*wrapPool)
+	if !ok || p.pools == nil {
+		return nil
+	}
+	out := make(map[string]Pool)
+	for key, pool := range p.pools {
+		if key.role == RoleMaster {
+			out[key.shard] = pool
+		}
+	}
+	return out
+}
+
+// WrapPoolRolePoolsForTest возвращает карту пулов роли wrapPool для тестов.
+func WrapPoolRolePoolsForTest(wp WrapPool, role ClusterRole) map[string]Pool {
+	p, ok := wp.(*wrapPool)
+	if !ok || p.pools == nil {
+		return nil
+	}
+	out := make(map[string]Pool)
+	for key, pool := range p.pools {
+		if key.role == role {
+			out[key.shard] = pool
+		}
+	}
+	return out
 }
 
 // NewMappingForTest создаёт Mapping для тестов.

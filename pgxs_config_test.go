@@ -14,7 +14,7 @@ func TestConfig_Validate(t *testing.T) {
 			Buckets:      4,
 			SchemaPrefix: "bucket_",
 			Shards: []pgxs.Shard{
-				{Name: "shard_1", DSN: "postgres://user:pass@localhost:5432/db"},
+				{Name: "shard_1", MasterDSN: "postgres://user:pass@localhost:5432/db"},
 			},
 			Mapping: []pgxs.BucketMapping{
 				{Bucket: 0, Shard: "shard_1"},
@@ -32,7 +32,7 @@ func TestConfig_Validate(t *testing.T) {
 			Buckets:      2,
 			SchemaPrefix: "bucket_",
 			Shards: []pgxs.Shard{
-				{Name: "shard_1", DSN: "postgres://..."},
+				{Name: "shard_1", MasterDSN: "postgres://..."},
 			},
 			Mapping: []pgxs.BucketMapping{},
 		}
@@ -46,7 +46,7 @@ func TestConfig_Validate(t *testing.T) {
 			Buckets:      2,
 			SchemaPrefix: "bucket_",
 			Shards: []pgxs.Shard{
-				{Name: "shard_1", DSN: "postgres://..."},
+				{Name: "shard_1", MasterDSN: "postgres://..."},
 			},
 			Mapping: []pgxs.BucketMapping{
 				{Bucket: 0, Shard: "shard_1"},
@@ -63,7 +63,7 @@ func TestConfig_Validate(t *testing.T) {
 			Buckets:      1,
 			SchemaPrefix: "bucket_",
 			Shards: []pgxs.Shard{
-				{Name: "shard_1", DSN: "postgres://..."},
+				{Name: "shard_1", MasterDSN: "postgres://..."},
 			},
 			Mapping: []pgxs.BucketMapping{
 				{Bucket: 0, Shard: "shard_2"},
@@ -81,7 +81,7 @@ func TestConfigClone(t *testing.T) {
 	cfg := pgxs.Config{
 		Buckets:      2,
 		SchemaPrefix: "bucket_",
-		Shards:       []pgxs.Shard{{Name: "shard_1", DSN: "postgres://localhost/db"}},
+		Shards:       []pgxs.Shard{{Name: "shard_1", MasterDSN: "postgres://localhost/db"}},
 		Mapping: []pgxs.BucketMapping{
 			{Bucket: 0, Shard: "shard_1"},
 			{Bucket: 1, Shard: "shard_1"},
@@ -102,7 +102,7 @@ func TestLoadConfig(t *testing.T) {
 	valid := `{
 		"Buckets": 2,
 		"SchemaPrefix": "bucket_",
-		"Shards": [{"Name": "shard_1", "DSN": "postgres://user:pass@localhost:5432/db"}],
+		"Shards": [{"Name": "shard_1", "MasterDSN": "postgres://user:pass@localhost:5432/db"}],
 		"Mapping": [
 			{"Bucket": 0, "Shard": "shard_1"},
 			{"Bucket": 1, "Shard": "shard_1"}

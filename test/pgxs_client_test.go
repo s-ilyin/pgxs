@@ -51,8 +51,11 @@ func setupTestClient(t *testing.T) setupTest {
 		Buckets:      4,
 		SchemaPrefix: "bucket_",
 		Shards: []pgxs.Shard{
-			{Name: "shard_1", DSN: dsn1},
-			{Name: "shard_2", DSN: dsn2},
+			// В интеграционном окружении роль реплики проверяется на том же
+			// PostgreSQL (DSN мастера): это проверяет создание пулов ролей и
+			// маршрутизацию запросов, не требуя отдельного standby.
+			{Name: "shard_1", MasterDSN: dsn1, SyncDSN: dsn1, AsyncDSN: dsn1},
+			{Name: "shard_2", MasterDSN: dsn2, SyncDSN: dsn2, AsyncDSN: dsn2},
 		},
 		Mapping: []pgxs.BucketMapping{
 			{Bucket: 0, Shard: "shard_1"},
@@ -182,6 +185,48 @@ func TestClient_Exec(t *testing.T) {
 	})
 }
 
+func TestClient_Roles(t *testing.T) {
+	setup := setupTestClient(t)
+	t.Cleanup(func() { setupTestClose(setup) })
+	defer cleanupTestData(t, setup)
+
+	syncDB, err := setup.client.WithRole(pgxs.RoleSync)
+	require.NoError(t, err)
+	require.Equal(t, pgxs.RoleSync, syncDB.Role())
+
+	asyncDB, err := setup.client.WithRole(pgxs.RoleAsync)
+	require.NoError(t, err)
+	require.Equal(t, pgxs.RoleAsync, asyncDB.Role())
+
+	require.NoError(t, setup.client.PingRole(t.Context(), pgxs.RoleSync))
+	require.NoError(t, asyncDB.Ping(t.Context()))
+	require.Len(t, syncDB.Stats(), 2)
+	require.Len(t, asyncDB.Stats(), 2)
+
+	want := testUser{
+		ID:   KeyShardID("role_user_1"),
+		Name: "role_user",
+		Age:  30,
+	}
+	_, err = setup.client.ExecPrehasher(t.Context(), want.ID,
+		`INSERT INTO {schema}.users (id, name, age) VALUES ($1, $2, $3)`,
+		want.ID, want.Name, want.Age)
+	require.NoError(t, err)
+
+	// Чтение через async-роль идёт в пул RoleAsync и использует тот же
+	// бакет/схему, что и мастер.
+	bucket, err := asyncDB.ResolveKey(want.ID)
+	require.NoError(t, err)
+	require.Equal(t, pgxs.RoleAsync, bucket.Role())
+
+	var got testUser
+	err = bucket.QueryRow(t.Context(),
+		`SELECT id, name, age FROM {schema}.users WHERE id = $1`, want.ID).
+		Scan(&got.ID, &got.Name, &got.Age)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}
+
 func TestClient_Query(t *testing.T) {
 	setup := setupTestClient(t)
 	t.Cleanup(func() { setupTestClose(setup) })
@@ -289,8 +334,8 @@ func Test_Query_InvalidSQL(t *testing.T) {
 				Buckets:      4,
 				SchemaPrefix: "bucket_",
 				Shards: []pgxs.Shard{
-					{Name: "shard_1", DSN: dsn1},
-					{Name: "shard_2", DSN: dsn2},
+					{Name: "shard_1", MasterDSN: dsn1},
+					{Name: "shard_2", MasterDSN: dsn2},
 				},
 				Mapping: []pgxs.BucketMapping{
 					{Bucket: 0, Shard: "shard_1"},

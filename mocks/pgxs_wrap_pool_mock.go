@@ -71,8 +71,8 @@ func (_c *WrapPoolMock_Close_Call) RunAndReturn(run func()) *WrapPoolMock_Close_
 }
 
 // GetPool provides a mock function for the type WrapPoolMock
-func (_mock *WrapPoolMock) GetPool(shardName string) (pgxs.Pool, error) {
-	ret := _mock.Called(shardName)
+func (_mock *WrapPoolMock) GetPool(shardName string, role pgxs.ClusterRole) (pgxs.Pool, error) {
+	ret := _mock.Called(shardName, role)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetPool")
@@ -80,18 +80,18 @@ func (_mock *WrapPoolMock) GetPool(shardName string) (pgxs.Pool, error) {
 
 	var r0 pgxs.Pool
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string) (pgxs.Pool, error)); ok {
-		return returnFunc(shardName)
+	if returnFunc, ok := ret.Get(0).(func(string, pgxs.ClusterRole) (pgxs.Pool, error)); ok {
+		return returnFunc(shardName, role)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string) pgxs.Pool); ok {
-		r0 = returnFunc(shardName)
+	if returnFunc, ok := ret.Get(0).(func(string, pgxs.ClusterRole) pgxs.Pool); ok {
+		r0 = returnFunc(shardName, role)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(pgxs.Pool)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(string) error); ok {
-		r1 = returnFunc(shardName)
+	if returnFunc, ok := ret.Get(1).(func(string, pgxs.ClusterRole) error); ok {
+		r1 = returnFunc(shardName, role)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -105,18 +105,24 @@ type WrapPoolMock_GetPool_Call struct {
 
 // GetPool is a helper method to define mock.On call
 //   - shardName string
-func (_e *WrapPoolMock_Expecter) GetPool(shardName any) *WrapPoolMock_GetPool_Call {
-	return &WrapPoolMock_GetPool_Call{Call: _e.mock.On("GetPool", shardName)}
+//   - role pgxs.ClusterRole
+func (_e *WrapPoolMock_Expecter) GetPool(shardName any, role any) *WrapPoolMock_GetPool_Call {
+	return &WrapPoolMock_GetPool_Call{Call: _e.mock.On("GetPool", shardName, role)}
 }
 
-func (_c *WrapPoolMock_GetPool_Call) Run(run func(shardName string)) *WrapPoolMock_GetPool_Call {
+func (_c *WrapPoolMock_GetPool_Call) Run(run func(shardName string, role pgxs.ClusterRole)) *WrapPoolMock_GetPool_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
 			arg0 = args[0].(string)
 		}
+		var arg1 pgxs.ClusterRole
+		if args[1] != nil {
+			arg1 = args[1].(pgxs.ClusterRole)
+		}
 		run(
 			arg0,
+			arg1,
 		)
 	})
 	return _c
@@ -127,7 +133,7 @@ func (_c *WrapPoolMock_GetPool_Call) Return(pool pgxs.Pool, err error) *WrapPool
 	return _c
 }
 
-func (_c *WrapPoolMock_GetPool_Call) RunAndReturn(run func(shardName string) (pgxs.Pool, error)) *WrapPoolMock_GetPool_Call {
+func (_c *WrapPoolMock_GetPool_Call) RunAndReturn(run func(shardName string, role pgxs.ClusterRole) (pgxs.Pool, error)) *WrapPoolMock_GetPool_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -174,6 +180,59 @@ func (_c *WrapPoolMock_Stats_Call) Return(stringToStat map[string]*pgxpool.Stat)
 }
 
 func (_c *WrapPoolMock_Stats_Call) RunAndReturn(run func() map[string]*pgxpool.Stat) *WrapPoolMock_Stats_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// StatsForRole provides a mock function for the type WrapPoolMock
+func (_mock *WrapPoolMock) StatsForRole(role pgxs.ClusterRole) map[string]*pgxpool.Stat {
+	ret := _mock.Called(role)
+
+	if len(ret) == 0 {
+		panic("no return value specified for StatsForRole")
+	}
+
+	var r0 map[string]*pgxpool.Stat
+	if returnFunc, ok := ret.Get(0).(func(pgxs.ClusterRole) map[string]*pgxpool.Stat); ok {
+		r0 = returnFunc(role)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(map[string]*pgxpool.Stat)
+		}
+	}
+	return r0
+}
+
+// WrapPoolMock_StatsForRole_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'StatsForRole'
+type WrapPoolMock_StatsForRole_Call struct {
+	*mock.Call
+}
+
+// StatsForRole is a helper method to define mock.On call
+//   - role pgxs.ClusterRole
+func (_e *WrapPoolMock_Expecter) StatsForRole(role any) *WrapPoolMock_StatsForRole_Call {
+	return &WrapPoolMock_StatsForRole_Call{Call: _e.mock.On("StatsForRole", role)}
+}
+
+func (_c *WrapPoolMock_StatsForRole_Call) Run(run func(role pgxs.ClusterRole)) *WrapPoolMock_StatsForRole_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 pgxs.ClusterRole
+		if args[0] != nil {
+			arg0 = args[0].(pgxs.ClusterRole)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *WrapPoolMock_StatsForRole_Call) Return(stringToStat map[string]*pgxpool.Stat) *WrapPoolMock_StatsForRole_Call {
+	_c.Call.Return(stringToStat)
+	return _c
+}
+
+func (_c *WrapPoolMock_StatsForRole_Call) RunAndReturn(run func(role pgxs.ClusterRole) map[string]*pgxpool.Stat) *WrapPoolMock_StatsForRole_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -29,7 +29,7 @@ func BenchmarkClientResolve(b *testing.B) {
 		Buckets:      buckets,
 		SchemaPrefix: "bucket_",
 		Shards: []pgxs.Shard{
-			{Name: "shard_1", DSN: "postgres://localhost:5432/db"},
+			{Name: "shard_1", MasterDSN: "postgres://localhost:5432/db"},
 		},
 		Mapping: make([]pgxs.BucketMapping, buckets),
 	}

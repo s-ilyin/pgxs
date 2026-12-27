@@ -11,13 +11,14 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// ExecResult результат массовой операции.
+// ExecResult — результат массовой операции.
 type ExecResult struct {
 	BatchResults BatchResults // имя шарда -> результат
 	RowsAffected int64        // суммарное количество затронутых строк (только успешные шарды)
 	Total        int          // общее количество выполненных запросов (только успешные шарды)
 }
 
+// Err возвращает агрегированную ошибку по результатам всех шардов.
 func (e ExecResult) Err() error {
 	return e.BatchResults.Err()
 }
@@ -26,9 +27,10 @@ func (e ExecResult) Err() error {
 type BatchResults map[string]BatchResult
 
 // Err возвращает *MultiShardError с ошибками всех упавших шардов.
-// Ошибки отсортированы по имени шарда; errors.Is и errors.As работают по
-// каждому шарду, а MultiShardError.Shards() позволяет получить map
-// "имя шарда -> ошибка" для пошардового разбора и retry.
+// Ошибки отсортированы по имени шарда (при совпадении имени — по роли и
+// тексту ошибки); errors.Is и errors.As работают по каждому шарду, а
+// MultiShardError.Shards() позволяет получить map "имя шарда -> ошибка"
+// для пошардового разбора и retry.
 func (br BatchResults) Err() error {
 	if len(br) == 0 {
 		return nil
@@ -37,16 +39,17 @@ func (br BatchResults) Err() error {
 	errs := make([]*ShardError, 0, len(br))
 	for shard, result := range br {
 		if result.Err != nil {
-			errs = append(errs, newShardError(shard, result.Err))
+			errs = append(errs, newShardErrorForRole(shard, result.Role, result.Err))
 		}
 	}
 	return newMultiShardError(errs)
 }
 
-// BatchResult результат батча на одном шарде.
+// BatchResult — результат батча на одном шарде.
 type BatchResult struct {
 	CommandTags []pgconn.CommandTag // теги в порядке добавления запросов
-	Err         error
+	Err         error               // ошибка выполнения батча на шарде
+	Role        ClusterRole         // роль кластера, на которой выполнялся батч
 }
 
 // Exec выполняет массовую операцию для произвольных элементов.
@@ -76,6 +79,8 @@ func Exec[T any](
 	if query == nil {
 		return nil, errors.New("func query is nil")
 	}
+
+	dbRole := roleOf(db)
 
 	type rowWithBucket struct {
 		row      T
@@ -137,7 +142,7 @@ func Exec[T any](
 			mu.Lock()
 			defer mu.Unlock()
 
-			batchResult := BatchResult{CommandTags: tags, Err: shardErr}
+			batchResult := BatchResult{CommandTags: tags, Err: shardErr, Role: dbRole}
 			result.BatchResults[shard] = batchResult
 			if shardErr == nil {
 				result.Total += len(tags)

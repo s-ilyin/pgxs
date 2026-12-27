@@ -10,16 +10,32 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// WrapPool — менеджер пулов соединений по шардам и ролям кластера.
 type WrapPool interface {
-	GetPool(shardName string) (Pool, error)
+	// GetPool возвращает пул шарда для указанной роли кластера.
+	// Если менеджер закрыт, возвращается ErrClientClosed; если роль
+	// неизвестна — ErrInvalidRole; если роль для шарда не настроена —
+	// ошибка с ErrRoleUnavailable.
+	GetPool(shardName string, role ClusterRole) (Pool, error)
+	// Stats возвращает статистику мастер-пулов (RoleMaster) по шардам.
 	Stats() map[string]*pgxpool.Stat
+	// StatsForRole возвращает статистику пулов указанной роли по шардам.
+	StatsForRole(role ClusterRole) map[string]*pgxpool.Stat
+	// Close закрывает все пулы и очищает менеджер.
 	Close()
+}
+
+// poolKey — ключ пула в менеджере: один шард может иметь несколько ролей.
+type poolKey struct {
+	shard string
+	role  ClusterRole
 }
 
 // wrapPool управляет пулами соединений для всех шардов.
 //
 // Жизненный цикл менеджера:
-//   - до Close() поля pools содержат пулы всех шардов, closed == false;
+//   - до Close() поле pools содержит пулы всех настроенных шардов и ролей,
+//     closed == false;
 //   - Close() под мьютексом помечает менеджер закрытым, забирает карту пулов
 //     и обнуляет её, затем отпускает мьютекс и закрывает пулы параллельно.
 //
@@ -28,7 +44,7 @@ type WrapPool interface {
 // вызывающих на время остановки медленного шарда.
 type wrapPool struct {
 	mu     sync.RWMutex
-	pools  map[string]Pool // имя шарда -> пул
+	pools  map[poolKey]Pool // (имя шарда, роль) -> пул
 	config *Config
 	opts   []PoolOption // опции, применённые при создании
 	closed bool         // менеджер закрыт (защищается mu)
@@ -85,7 +101,7 @@ func WithPoolMaxConnLifetime(d time.Duration) PoolOption {
 	}
 }
 
-// WithPoolConnConfig позволяет передать дополнительные настройки pgx.ConnConfig.
+// WithPoolConnConfig позволяет передать произвольную функцию настройки *pgxpool.Config.
 // Это расширенная опция для тонкой настройки (например, TLS, пользовательские параметры).
 func WithPoolConnConfig(fn func(*pgxpool.Config)) PoolOption {
 	return fn
@@ -101,77 +117,107 @@ func WithPoolTracer(tracer pgx.QueryTracer) PoolOption {
 	}
 }
 
-// NewPoolManager создаёт менеджер пулов с заданными опциями.
-// Если какой-либо шард недоступен, возвращается ошибка, а все уже созданные пулы закрываются.
+// newPool создаёт менеджер пулов с заданными опциями.
+// Пулы создаются для мастера и для каждой настроенной реплики (SyncDSN/AsyncDSN).
+// Сначала разбираются и валидируются все DSN, затем создаются и проверяются пулы:
+// ошибка в конфигурации реплики обнаруживается до сетевых подключений.
+// Если какой-либо пул недоступен, возвращается ошибка, а все уже созданные пулы закрываются.
 func newPool(ctx context.Context, cfg *Config, opts ...PoolOption) (*wrapPool, error) {
 	pm := &wrapPool{
-		pools:  make(map[string]Pool, len(cfg.Shards)),
+		pools:  make(map[poolKey]Pool, len(cfg.Shards)),
 		config: cfg,
 		opts:   opts,
 	}
 
+	type poolSpec struct {
+		key poolKey
+		cfg *pgxpool.Config
+	}
+	specs := make([]poolSpec, 0, len(cfg.Shards)*3)
 	for _, shard := range cfg.Shards {
-		// Сначала парсим DSN в базовую конфигурацию
-		poolConfig, err := pgxpool.ParseConfig(shard.DSN)
+		for _, role := range []ClusterRole{RoleMaster, RoleSync, RoleAsync} {
+			dsn := shard.dsnResolve(role)
+			if dsn == "" {
+				continue
+			}
+
+			poolConfig, err := pgxpool.ParseConfig(dsn)
+			if err != nil {
+				return nil, fmt.Errorf("failed to parse DSN for shard %s (%s): %w", shard.Name, role, err)
+			}
+			for _, opt := range opts {
+				opt(poolConfig)
+			}
+			specs = append(specs, poolSpec{
+				key: poolKey{shard: shard.Name, role: role},
+				cfg: poolConfig,
+			})
+		}
+	}
+
+	for _, spec := range specs {
+		pool, err := pgxpool.NewWithConfig(ctx, spec.cfg)
 		if err != nil {
 			pm.Close()
-			return nil, fmt.Errorf("failed to parse DSN for shard %s: %w", shard.Name, err)
+			return nil, fmt.Errorf("failed to create pool for shard %s (%s): %w", spec.key.shard, spec.key.role, err)
 		}
 
-		// Применяем все опции
-		for _, opt := range opts {
-			opt(poolConfig)
-		}
-
-		// Создаём пул с готовой конфигурацией
-		pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
-		if err != nil {
-			pm.Close()
-			return nil, fmt.Errorf("failed to create pool for shard %s: %w", shard.Name, err)
-		}
-
-		// Проверяем доступность
 		if err := pool.Ping(ctx); err != nil {
 			pool.Close()
 			pm.Close()
-			return nil, fmt.Errorf("shard %s is not reachable: %w", shard.Name, err)
+			return nil, fmt.Errorf("shard %s (%s) is not reachable: %w", spec.key.shard, spec.key.role, err)
 		}
 
-		pm.pools[shard.Name] = &pgxPool{Pool: pool}
+		pm.pools[spec.key] = &pgxPool{Pool: pool}
 	}
 
 	return pm, nil
 }
 
-// GetPool возвращает пул для указанного шарда.
-// Если менеджер закрыт, возвращает ErrClientClosed; если шард не найден —
-// ошибку с именем шарда.
-func (wp *wrapPool) GetPool(shardName string) (Pool, error) {
+// GetPool возвращает пул для указанного шарда и роли.
+// Если менеджер закрыт, возвращает ErrClientClosed; если роль неизвестна —
+// ErrInvalidRole; если шард не найден — ошибку с именем шарда; если роль
+// для шарда не настроена — ErrRoleUnavailable.
+func (wp *wrapPool) GetPool(shardName string, role ClusterRole) (Pool, error) {
 	wp.mu.RLock()
 	defer wp.mu.RUnlock()
 
 	if wp.closed {
 		return nil, ErrClientClosed
 	}
-	pool, ok := wp.pools[shardName]
+	if !role.valid() {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidRole, role)
+	}
+	pool, ok := wp.pools[poolKey{shard: shardName, role: role}]
 	if !ok {
-		return nil, fmt.Errorf("shard %q not found", shardName)
+		if role == RoleMaster {
+			return nil, fmt.Errorf("shard %q not found", shardName)
+		}
+		return nil, fmt.Errorf("shard %q role %s: %w", shardName, role, ErrRoleUnavailable)
 	}
 	return pool, nil
 }
 
-// Stats возвращает статистику по всем пулам (имя шарда -> pgxpool.Stat).
+// Stats возвращает статистику мастер-пулов (RoleMaster): имя шарда -> pgxpool.Stat.
 // После начала закрытия возвращает пустую map, не дожидаясь завершения Close.
 func (wp *wrapPool) Stats() map[string]*pgxpool.Stat {
+	return wp.StatsForRole(RoleMaster)
+}
+
+// StatsForRole возвращает статистику пулов указанной роли: имя шарда -> pgxpool.Stat.
+// После начала закрытия или для неизвестной роли возвращает пустую map.
+func (wp *wrapPool) StatsForRole(role ClusterRole) map[string]*pgxpool.Stat {
 	wp.mu.RLock()
 	defer wp.mu.RUnlock()
 
-	if wp.closed {
+	if wp.closed || !role.valid() {
 		return map[string]*pgxpool.Stat{}
 	}
-	stats := make(map[string]*pgxpool.Stat, len(wp.pools))
-	for name, pool := range wp.pools {
-		stats[name] = pool.Stat()
+	stats := make(map[string]*pgxpool.Stat)
+	for key, pool := range wp.pools {
+		if key.role == role {
+			stats[key.shard] = pool.Stat()
+		}
 	}
 	return stats
 }

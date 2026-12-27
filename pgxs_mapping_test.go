@@ -11,7 +11,7 @@ func TestNewMapping(t *testing.T) {
 	cfg := &pgxs.Config{
 		Buckets: 2,
 		Shards: []pgxs.Shard{
-			{Name: "shard_1", DSN: "..."},
+			{Name: "shard_1", MasterDSN: "..."},
 		},
 		Mapping: []pgxs.BucketMapping{
 			{Bucket: 0, Shard: "shard_1"},

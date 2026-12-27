@@ -19,11 +19,12 @@ type Bucket struct {
 	shard  string
 	schema string
 	pool   Pool
+	role   ClusterRole
 }
 
-// ResolveID возвращает ручку для бакета с указанным ID.
-func (c *Client) ResolveID(id BucketID) (*Bucket, error) {
-	shard, schema, pool, err := c.bucketTarget(id)
+// resolveIDForRole создаёт ручку бакета для указанного ID и роли.
+func (c *Client) resolveIDForRole(id BucketID, role ClusterRole) (*Bucket, error) {
+	shard, schema, pool, err := c.bucketTargetForRole(id, role)
 	if err != nil {
 		return nil, err
 	}
@@ -33,11 +34,12 @@ func (c *Client) ResolveID(id BucketID) (*Bucket, error) {
 		shard:  shard,
 		schema: schema,
 		pool:   pool,
+		role:   role,
 	}, nil
 }
 
-// ResolveKey возвращает ручку для бакета, вычисленного по ключу.
-func (c *Client) ResolveKey(key Prehasher) (*Bucket, error) {
+// resolveKeyForRole вычисляет ID бакета по ключу и создаёт ручку для указанной роли.
+func (c *Client) resolveKeyForRole(key Prehasher, role ClusterRole) (*Bucket, error) {
 	if err := c.ensureOpen(); err != nil {
 		return nil, err
 	}
@@ -45,7 +47,18 @@ func (c *Client) ResolveKey(key Prehasher) (*Bucket, error) {
 		return nil, errors.New("prehasher key is nil")
 	}
 	bucketID := BucketIdFromHash(key.Prehash(), c.config.Buckets)
-	return c.ResolveID(bucketID)
+	return c.resolveIDForRole(bucketID, role)
+}
+
+// ResolveID возвращает ручку для бакета с указанным ID на роли этого клиента.
+// Для корневого *Client это RoleMaster; для представления из WithRole — его роль.
+func (c *Client) ResolveID(id BucketID) (*Bucket, error) {
+	return c.resolveIDForRole(id, c.role)
+}
+
+// ResolveKey возвращает ручку для бакета, вычисленного по ключу, на роли этого клиента.
+func (c *Client) ResolveKey(key Prehasher) (*Bucket, error) {
+	return c.resolveKeyForRole(key, c.role)
 }
 
 // ID возвращает идентификатор бакета.
@@ -58,15 +71,24 @@ func (b *Bucket) Schema() string {
 	return b.schema
 }
 
+// Role возвращает роль кластера, к пулу которой привязан бакет.
+// Для корневого *Client это RoleMaster; для представлений из WithRole — выбранная роль.
+func (b *Bucket) Role() ClusterRole {
+	return b.role
+}
+
+// operationInfo собирает метаданные операции бакета для Observer.
 func (b *Bucket) operationInfo(op Operation) OperationInfo {
 	return OperationInfo{
 		Operation: op,
 		Shard:     b.shard,
 		Bucket:    b.id,
 		Schema:    b.schema,
+		Role:      b.role,
 	}
 }
 
+// startOperation запускает наблюдение операции бакета через Observer клиента.
 func (b *Bucket) startOperation(ctx context.Context, op Operation) (context.Context, func(error)) {
 	return b.client.startOperation(ctx, b.operationInfo(op))
 }
@@ -159,7 +181,8 @@ func (b *Bucket) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row 
 // SendBatch отправляет батч в бакет. Входной батч не модифицируется.
 // Lease удерживается до Close у результата; при включённом Observer операция
 // также завершается при вызове Close. При закрытом клиенте возвращается
-// результат, который вернёт ErrClientClosed.
+// результат, который вернёт ErrClientClosed. Для nil-батча возвращается
+// результат с ошибкой "batch is nil".
 func (b *Bucket) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	lease, err := b.client.acquireLease()
 	if err != nil {
@@ -245,6 +268,7 @@ func (b *Bucket) BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pgx.Tx, 
 	return b.wrapTx(tx, lease), nil
 }
 
+// wrapTx оборачивает транзакцию бакета в wrapTx с его схемой, ролью и lease.
 func (b *Bucket) wrapTx(tx pgx.Tx, lease *clientLease) pgx.Tx {
 	return &wrapTx{
 		tx:     tx,
@@ -252,6 +276,7 @@ func (b *Bucket) wrapTx(tx pgx.Tx, lease *clientLease) pgx.Tx {
 		client: b.client,
 		shard:  b.shard,
 		bucket: b.id,
+		role:   b.role,
 		lease:  lease,
 	}
 }

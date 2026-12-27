@@ -16,6 +16,7 @@
 - **Транзакции на уровне шарда.** Опция `WithBatchTx(true)` оборачивает каждый батч в `BEGIN…COMMIT` (включая `ForEachRow`).
 - **Автоматическая подстановка схемы.** В SQL достаточно писать `{schema}`, остальное библиотека подставит сама.
 - **Отвязка от `*Client`.** Массовые функции принимают интерфейс `BatchRunner`, а для репозиториев есть ручка `Bucket` с `pgx`-подобным API.
+- **Роли кластера.** У шарда можно указать DSN мастера, синхронной и асинхронной реплик, а затем получить role-bound представление `*Client` через `WithRole` (`master`, `sync`, `async`).
 - **Без внутренних retry.** Повторные попытки — ответственность вызывающей стороны.
 - **Классификация и структурированные ошибки.** `ErrorKind`, `ClassifyError`, `IsRetryable` и `SQLState` помогают безопасно решать, какие ошибки можно повторять, а `ShardError`/`MultiShardError` сохраняют ошибки по каждому шарду без парсинга текста.
 - **Наблюдаемость.** Хук `Observer` для трассировки, метрик и логов операций pgxs, `WithPoolTracer` для SQL-трассировки pgx, `Ping` и `Stats` для здоровья и статистики пулов.
@@ -72,8 +73,13 @@ cfg := pgxs.Config{
     Buckets:      4,
     SchemaPrefix: "bucket_", // обязателен
     Shards: []pgxs.Shard{
-        {Name: "shard_1", DSN: "postgres://user:pass@host1:5432/db"},
-        {Name: "shard_2", DSN: "postgres://user:pass@host2:5432/db"},
+        {
+            Name:      "shard_1",
+            MasterDSN: "postgres://user:pass@host1:5432/db", // мастер
+            SyncDSN:   "postgres://user:pass@host1:5433/db", // синхронная реплика (опционально)
+            AsyncDSN:  "postgres://user:pass@host1:5434/db", // асинхронная реплика (опционально)
+        },
+        {Name: "shard_2", MasterDSN: "postgres://user:pass@host2:5432/db"},
     },
     Mapping: []pgxs.BucketMapping{
         {Bucket: 0, Shard: "shard_1"},
@@ -321,7 +327,7 @@ func (s *UserService) BulkCreate(ctx context.Context, users []User) error {
 |---|---|
 | `Buckets` | Число виртуальных бакетов (схем). Не меняется при добавлении шардов. |
 | `SchemaPrefix` | Префикс имени схемы. Обязателен, не может быть пустым. |
-| `Shards` | Список шардов: имя + DSN. |
+| `Shards` | Список шардов: имя, `MasterDSN` мастера (обязателен), опциональные `SyncDSN` и `AsyncDSN` реплик. |
 | `Mapping` | Соответствие `BucketID → shardName`. Должно покрывать все бакеты. |
 
 `New` принимает `Config` по значению и глубоко копирует его (включая срезы `Shards` и `Mapping`), поэтому последующие изменения исходной структуры не влияют на клиент.
@@ -406,6 +412,57 @@ func (b *Bucket) BeginTxFunc(ctx, opts pgx.TxOptions, fn func(pgx.Tx) error) err
 
 `Bucket.SendBatch` не изменяет переданный `*pgx.Batch`, поэтому батч можно переиспользовать для разных бакетов.
 
+### Роли кластера
+
+```go
+type ClusterRole int
+
+const (
+    RoleMaster ClusterRole = iota // 0 — нулевое значение роли
+    RoleSync
+    RoleAsync
+)
+
+var (
+    ErrRoleUnavailable = errors.New("pgxs: cluster role unavailable")
+    ErrInvalidRole     = errors.New("pgxs: invalid cluster role")
+)
+
+func (r ClusterRole) String() string
+
+func (c *Client) Role() ClusterRole
+func (c *Client) WithRole(role ClusterRole) (*Client, error)
+```
+
+`ClusterRole` — закрытый enum на основе `iota`; `String()` возвращает `"master"`, `"sync"`, `"async"` (для неизвестного значения — `ClusterRole(N)`). Нулевое значение `ClusterRole` равно `RoleMaster`.
+
+`WithRole` возвращает неизменяемое role-bound представление клиента с типом `*Client`. Представление разделяет с исходным клиентом конфигурацию, пулы, `Observer` и lifecycle, но все его операции выполняют на выбранной роли: `ResolveID`/`ResolveKey` (возвращают `*Bucket`, привязанный к роли), `ExecBucket`/`QueryBucket`/`QueryRowBucket`, `ExecPrehasher`/`QueryPrehasher`/`QueryRowPrehasher`, `SendBatchBucket`, `BeginBucket`/`BeginTxBucket`/`BeginPrehasher`/`BeginTxPrehasher`, callback-варианты `Begin*Func`, `RunBatch` (и массовые функции через `BatchRunner`), `Ping` и `Stats`. Исходный клиент продолжает работать на своей роли. `WithRole` можно вызывать повторно, в том числе на представлении.
+
+```go
+master, err := client.WithRole(pgxs.RoleMaster)
+syncDB, err := client.WithRole(pgxs.RoleSync)
+asyncDB, err := client.WithRole(pgxs.RoleAsync)
+if err != nil { /* роль не настроена: errors.Is(err, pgxs.ErrRoleUnavailable) */ }
+
+// Репозиторий получает уже role-bound зависимость и не знает о ролях.
+bucket, err := syncDB.ResolveKey(userID)
+repo := usersrepo.NewUserRepo(bucket)
+
+// Массовые операции идут через пул выбранной роли.
+results, err := pgxs.Query(ctx, asyncDB, users, ...)
+```
+
+Семантика:
+
+- `MasterDSN` шарда — мастер; `SyncDSN`/`AsyncDSN` опциональны. Для каждой настроенной роли создаётся отдельный пул (`pgxpool`), все пулы закрываются общим `Shutdown(ctx)` базового клиента.
+- `WithRole(role)` проверяет, что роль настроена хотя бы для одного шарда (мастер доступен всегда). Если роль не настроена ни для одного шарда — возвращается ошибка с `ErrRoleUnavailable`; для неизвестной роли — с `ErrInvalidRole`.
+- **Автоматического fallback на мастер нет.** Если роль не настроена для конкретного шарда, `ResolveID`/`ResolveKey`/`RunBatch` возвращают ошибку с `ErrRoleUnavailable`. `Ping`/`PingRole` на представлении включают такие шарды в `*MultiShardError` с `*ShardError`, оборачивающей `ErrRoleUnavailable`.
+- Корневой `*Client` работает с `RoleMaster`; представление из `WithRole` использует выбранную роль во всех методах, включая `Ping` и `Stats`. Для явной проверки/статистики конкретной роли независимо от представления доступны `PingRole(ctx, role)` и `StatsForRole(role)`.
+- Все представления разделяют lifecycle базового клиента: после начала `Shutdown` на любом из них операции всех представлений возвращают `ErrClientClosed`.
+- `WithRole` не выполняет retry и не переключает роли. Выбор роли — ответственность приложения на этапе сборки (composition root).
+
+> **Согласованность.** `sync` — это обычный пул к адресу, который вы указали как синхронную реплику; библиотека не управляет `synchronous_commit`/`synchronous_standby_names` и не гарантирует read-your-writes автоматически. Для записи используйте `RoleMaster`, для чтения — роль, чьи гарантии соответствуют требованиям. `RoleAsync` даёт eventual consistency и может отставать от мастера.
+
 ### Транзакции
 
 ```go
@@ -437,10 +494,12 @@ type Observer interface {
 type ObserverFunc func(ctx context.Context, info OperationInfo) (context.Context, func(err error))
 
 func (c *Client) Ping(ctx context.Context) error
+func (c *Client) PingRole(ctx context.Context, role ClusterRole) error
 func (c *Client) Stats() map[string]*pgxpool.Stat
+func (c *Client) StatsForRole(role ClusterRole) map[string]*pgxpool.Stat
 ```
 
-`Ping` параллельно проверяет доступность всех шардов и возвращает `*MultiShardError` с `*ShardError` по каждому недоступному шарду (или `nil`). `Stats` возвращает статистику `pgxpool` по каждому шарду. Подробнее — в разделе [Наблюдаемость](#наблюдаемость).
+`Ping` параллельно проверяет доступность пулов роли этого клиента на всех шардах (для корневого — мастер-пулов) и возвращает `*MultiShardError` с `*ShardError` по каждому недоступному шарду (или `nil`). `PingRole` делает то же для явно указанной роли без fallback на мастер. `Stats` возвращает статистику пулов роли этого клиента, `StatsForRole` — по явно указанной роли. Подробнее — в разделе [Наблюдаемость](#наблюдаемость).
 
 ### Методы жизненного цикла
 
@@ -486,6 +545,7 @@ func SQLState(err error) string
 
 type ShardError struct {
     Shard string
+    Role  ClusterRole
     Err   error
 }
 
@@ -511,9 +571,9 @@ func (e *MultiShardError) Shards() map[string]error
 
 | Уровень | Инструмент | Что показывает |
 |---|---|---|
-| Операции pgxs | `WithObserver` | Длительность и ошибки `Exec`/`Query`/`QueryRow`/`SendBatch`, транзакций, массовых батчей `RunBatch` и `Ping`; шард, бакет, схема, размер батча. |
+| Операции pgxs | `WithObserver` | Длительность и ошибки `Exec`/`Query`/`QueryRow`/`SendBatch`, транзакций, массовых батчей `RunBatch` и `Ping`; шард, бакет, схема, роль кластера, размер батча. |
 | SQL и соединения | `WithPoolTracer` / `WithPoolConnConfig` | Низкоуровневые события `pgx`: запросы, батчи, `CopyFrom`, `Prepare`, захват соединения из пула, логи `tracelog`. |
-| Здоровье и пулы | `Ping` / `Stats` | Доступность шардов, занятые/свободные соединения, ожидание захвата, отмены и ошибки пула. |
+| Здоровье и пулы | `Ping` / `PingRole` / `Stats` / `StatsForRole` | Доступность шардов и ролей, занятые/свободные соединения, ожидание захвата, отмены и ошибки пула. |
 
 ### `Observer`: операции pgxs
 
@@ -522,10 +582,11 @@ func (e *MultiShardError) Shards() map[string]error
 ```go
 type OperationInfo struct {
     Operation Operation // тип операции
-    Shard     string    // имя шарда
-    Bucket    BucketID  // ID бакета (для операций бакета и его транзакций)
-    Schema    string    // имя схемы (для операций бакета и его транзакций)
-    BatchSize int       // число запросов в батче (для OpBatch)
+    Shard     string      // имя шарда
+    Bucket    BucketID    // ID бакета (для операций бакета и его транзакций)
+    Schema    string      // имя схемы (для операций бакета и его транзакций)
+    Role      ClusterRole // роль кластера: RoleMaster для корневого *Client, иначе роль представления WithRole
+    BatchSize int         // число запросов в батче (для OpBatch)
 }
 ```
 
@@ -544,11 +605,12 @@ type OperationInfo struct {
 | `OpPrepare` | `wrapTx.Prepare` | `+` / `+` / `+` / `-` | После выполнения `Prepare`. |
 | `OpCopyFrom` | `wrapTx.CopyFrom` | `+` / `+` / `+` / `-` | После выполнения `CopyFrom`. |
 | `OpBatch` | `Client.RunBatch` (используется `Exec`, `Query`, `ForEachRow`) | `+` / `-` / `-` / `+` | После завершения батча на шарде, включая захват соединения, транзакцию, `Close` и `Commit`. |
-| `OpPing` | `Client.Ping` | `+` / `-` / `-` / `-` | После `Ping` конкретного шарда. |
+| `OpPing` | `Client.Ping`, `Client.PingRole` | `+` / `-` / `-` / `-` | После `Ping` конкретного шарда. |
 
 Особенности:
 
 - `Observer` должен быть безопасен для одновременных вызовов из нескольких горутин: `Query`/`Exec`/`ForEachRow` обрабатывают шарды параллельно, `Ping` тоже.
+- `OperationInfo.Role` заполнен всегда: `RoleMaster` для операций корневого `*Client`, выбранная роль для представления из `WithRole`. В `ShardError` роль `RoleMaster` (включая нулевое значение) не выводится в текст (`"shard X: ..."`), для реплик формат — `"shard X (sync): ..."` / `"shard X (async): ..."`.
 - Если `StartOperation` вернул `nil` вместо контекста или `nil` вместо `finish`, используются исходный контекст и пустая функция завершения.
 - `WithObserver(nil)` отключает хук.
 - Если `RunBatch` паникует внутри `consume`, паника передаётся в `finish` как ошибка и пробрасывается дальше.
@@ -667,7 +729,7 @@ for shard, st := range client.Stats() {
 }
 ```
 
-`Ping` выполняет проверку всех шардов параллельно и создаёт событие `OpPing` для каждого шарда при подключённом `Observer`.
+`Ping` выполняет проверку пулов роли этого клиента (для корневого — мастер-пулов) параллельно, `PingRole` — пулов явно выбранной роли; каждый шард создаёт событие `OpPing` с соответствующей `Role` при подключённом `Observer`. `Stats`/`StatsForRole` возвращает статистику пулов роли по шардам.
 
 ---
 

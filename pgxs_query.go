@@ -43,6 +43,8 @@ func Query[T any, R any](
 		return nil, errors.New("func prehasher is nil")
 	}
 
+	dbRole := roleOf(db)
+
 	type rowWithBucket struct {
 		row      T
 		bucketID BucketID
@@ -116,7 +118,7 @@ func Query[T any, R any](
 
 			if shardErr != nil {
 				mu.Lock()
-				errs = append(errs, newShardError(shard, shardErr))
+				errs = append(errs, newShardErrorForRole(shard, dbRole, shardErr))
 				mu.Unlock()
 				return nil // не прерываем errgroup — другие шарды продолжают работу
 			}

@@ -609,7 +609,7 @@ func TestClient_ShutdownDrainsRunBatch(t *testing.T) {
 	buildStarted := make(chan struct{})
 	buildGate := newTestGateWithCleanup(t)
 
-	cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil).Once()
+	cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil).Once()
 	cm.poolMock.EXPECT().Acquire(mock.Anything).Return(cm.connMock, nil).Once()
 	cm.connMock.EXPECT().SendBatch(mock.Anything, mock.Anything).Return(cm.pgxBatchResultMock).Once()
 	cm.pgxBatchResultMock.EXPECT().Close().Return(nil).Once()
@@ -682,8 +682,8 @@ func TestClient_ShutdownDrainsPing(t *testing.T) {
 		started := make(chan struct{}, 2)
 		gate := newTestGateWithCleanup(t)
 
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil).Once()
-		cm.wrapPoolMock.EXPECT().GetPool("shard_2").Return(pool2, nil).Once()
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil).Once()
+		cm.wrapPoolMock.EXPECT().GetPool("shard_2", pgxs.RoleMaster).Return(pool2, nil).Once()
 		cm.poolMock.EXPECT().Ping(mock.Anything).RunAndReturn(func(context.Context) error {
 			started <- struct{}{}
 			gate.Wait()
@@ -730,8 +730,8 @@ func TestClient_ShutdownDrainsPing(t *testing.T) {
 		cm := clientMocks(t)
 		pool2 := mocks.NewPoolMock(t)
 
-		cm.wrapPoolMock.EXPECT().GetPool("shard_1").Return(cm.poolMock, nil).Once()
-		cm.wrapPoolMock.EXPECT().GetPool("shard_2").Return(pool2, nil).Once()
+		cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil).Once()
+		cm.wrapPoolMock.EXPECT().GetPool("shard_2", pgxs.RoleMaster).Return(pool2, nil).Once()
 		cm.poolMock.EXPECT().Ping(mock.Anything).Return(assert.AnError).Once()
 		pool2.EXPECT().Ping(mock.Anything).Return(nil).Once()
 
@@ -944,9 +944,9 @@ func TestWrapPool_CloseParallelAndFastFail(t *testing.T) {
 	require.Eventually(t, pool2Closed.Load, 3*time.Second, time.Millisecond)
 
 	// Пока закрытие shard_1 ещё идёт, менеджер уже закрыт для новых запросов.
-	_, err := wp.GetPool("shard_1")
+	_, err := wp.GetPool("shard_1", pgxs.RoleMaster)
 	require.ErrorIs(t, err, pgxs.ErrClientClosed)
-	_, err = wp.GetPool("shard_2")
+	_, err = wp.GetPool("shard_2", pgxs.RoleMaster)
 	require.ErrorIs(t, err, pgxs.ErrClientClosed)
 	require.Empty(t, wp.Stats())
 
@@ -956,7 +956,7 @@ func TestWrapPool_CloseParallelAndFastFail(t *testing.T) {
 	// Повторный Close безопасен и не вызывает пулы повторно (Once в EXPECT).
 	wp.Close()
 	require.Nil(t, pgxs.WrapPoolPoolsForTest(wp))
-	_, err = wp.GetPool("shard_1")
+	_, err = wp.GetPool("shard_1", pgxs.RoleMaster)
 	require.ErrorIs(t, err, pgxs.ErrClientClosed)
 	require.Empty(t, wp.Stats())
 }

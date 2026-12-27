@@ -17,7 +17,7 @@ var (
 	_ pgx.Tx      = (*wrapTx)(nil)
 )
 
-// Client – основной маршрутизатор запросов по шардам.
+// Client — основной маршрутизатор запросов по шардам.
 type Client struct {
 	config         *Config
 	mapping        Mapping
@@ -28,17 +28,20 @@ type Client struct {
 	batchTx        bool
 	schemaNames    []string
 	observer       Observer
+	role           ClusterRole
 
 	// lifecycle хранит состояние open/draining/closed, счётчик in-flight
 	// операций и каналы синхронизации Shutdown.
-	// Нулевое значение = StateOpen, поэтому тестовые клиенты не требуют init.
-	lifecycle clientLifecycle
+	// Указатель разделяется всеми role-bound представлениями *Client,
+	// созданными через WithRole: они используют общие пулы и lifecycle.
+	lifecycle *clientLifecycle
 }
 
-// ClientOption – функциональная опция для клиента.
+// ClientOption — функциональная опция для клиента.
 type ClientOption func(*Client)
 
-// WithConcurrency устанавливает максимальное число одновременных запросов при параллельных запросах.
+// WithConcurrency устанавливает максимальное число одновременно обрабатываемых
+// шардов в массовых операциях. Значения <= 0 игнорируются.
 func WithConcurrency(n int) ClientOption {
 	return func(c *Client) {
 		if n > 0 {
@@ -97,6 +100,7 @@ func New(ctx context.Context, cfg Config, opts ...ClientOption) (*Client, error)
 		concurrency: DefaultConcurrency(len(cfg.Shards)),
 		batchTx:     true,
 		poolOpts:    []PoolOption{},
+		lifecycle:   &clientLifecycle{},
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -115,13 +119,25 @@ func New(ctx context.Context, cfg Config, opts ...ClientOption) (*Client, error)
 	return c, nil
 }
 
-// Stats возвращает статистику по пулам всех шардов.
+// Stats возвращает статистику пулов роли этого представления *Client по шардам.
+// Для корневого клиента это RoleMaster; для представления из WithRole —
+// выбранная роль. Для статистики конкретной роли используйте StatsForRole.
 func (c *Client) Stats() map[string]*pgxpool.Stat {
-	return c.wrapPool.Stats()
+	return c.StatsForRole(c.role)
+}
+
+// StatsForRole возвращает статистику пулов указанной роли по шардам.
+// Для неизвестной роли или при отсутствии пулов возвращает пустую map.
+func (c *Client) StatsForRole(role ClusterRole) map[string]*pgxpool.Stat {
+	if c.wrapPool == nil || !role.valid() {
+		return map[string]*pgxpool.Stat{}
+	}
+	return c.wrapPool.StatsForRole(role)
 }
 
 // ---- Вспомогательные методы ----
 
+// resolve возвращает имя шарда и имя схемы для бакета.
 func (c *Client) resolve(bucketID BucketID) (shardName, schemaName string, err error) {
 	shard, err := c.ShardFor(bucketID)
 	if err != nil {
@@ -130,6 +146,8 @@ func (c *Client) resolve(bucketID BucketID) (shardName, schemaName string, err e
 	return shard, c.SchemaFor(bucketID), nil
 }
 
+// replaceSchema подставляет имя схемы в SQL: через кастомный replacer или
+// заменой BucketPattern по умолчанию.
 func (c *Client) replaceSchema(sql, schema string) string {
 	if c.schemaReplacer != nil {
 		return c.schemaReplacer(sql, schema)
@@ -137,7 +155,11 @@ func (c *Client) replaceSchema(sql, schema string) string {
 	return strings.ReplaceAll(sql, BucketPattern, schema)
 }
 
-func (c *Client) bucketTarget(bucketID BucketID) (shard, schema string, pool Pool, err error) {
+// bucketTargetForRole возвращает шард, схему и пул указанной роли для бакета.
+func (c *Client) bucketTargetForRole(
+	bucketID BucketID,
+	role ClusterRole,
+) (shard, schema string, pool Pool, err error) {
 	// Во время draining/closed клиента не резолвим новые ручки: вызывающий
 	// должен получить ErrClientClosed, а не ошибку пула/маппинга.
 	if err := c.ensureOpen(); err != nil {
@@ -147,13 +169,19 @@ func (c *Client) bucketTarget(bucketID BucketID) (shard, schema string, pool Poo
 	if err != nil {
 		return "", "", nil, err
 	}
-	pool, err = c.wrapPool.GetPool(shard)
+	pool, err = c.wrapPool.GetPool(shard, role)
 	if err != nil {
 		return "", "", nil, err
 	}
 	return shard, schema, pool, nil
 }
 
+// bucketTarget возвращает шард, схему и пул роли этого клиента для бакета.
+func (c *Client) bucketTarget(bucketID BucketID) (shard, schema string, pool Pool, err error) {
+	return c.bucketTargetForRole(bucketID, c.role)
+}
+
+// getPoolByBucket возвращает пул и имя схемы для бакета на роли этого клиента.
 func (c *Client) getPoolByBucket(bucketID BucketID) (Pool, string, error) {
 	_, schema, pool, err := c.bucketTarget(bucketID)
 	if err != nil {

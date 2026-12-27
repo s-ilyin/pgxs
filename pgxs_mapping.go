@@ -4,15 +4,19 @@ import (
 	"fmt"
 )
 
+// Mapping — сопоставление бакета с именем шарда.
 type Mapping interface {
+	// GetShard возвращает имя шарда для бакета.
 	GetShard(bucketID BucketID) (string, error)
 }
 
+// mapping — реализация Mapping на основе конфигурации.
 type mapping struct {
 	bucketToShard map[BucketID]string
 	shardNames    []string
 }
 
+// newMapping строит Mapping по конфигурации и проверяет наличие шардов и маппинга.
 func newMapping(cfg *Config) (*mapping, error) {
 	if len(cfg.Shards) == 0 {
 		return nil, fmt.Errorf("no shards")
@@ -35,6 +39,7 @@ func newMapping(cfg *Config) (*mapping, error) {
 	return m, nil
 }
 
+// GetShard возвращает имя шарда для бакета или ошибку, если бакет не найден.
 func (m *mapping) GetShard(bucketID BucketID) (string, error) {
 	shard, ok := m.bucketToShard[bucketID]
 	if !ok {

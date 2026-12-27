@@ -34,6 +34,8 @@ func ForEachRow[R any](
 		return nil, errors.New("func scanRows is nil")
 	}
 
+	dbRole := roleOf(db)
+
 	// Группируем бакеты по шардам
 	groups := make(map[string][]BucketID) // shard -> []bucketID
 	for b := range db.Buckets() {
@@ -100,7 +102,7 @@ func ForEachRow[R any](
 
 			if shardErr != nil {
 				mu.Lock()
-				errs = append(errs, newShardError(shard, shardErr))
+				errs = append(errs, newShardErrorForRole(shard, dbRole, shardErr))
 				mu.Unlock()
 				return nil // не прерываем errgroup — другие шарды продолжают работу
 			}
