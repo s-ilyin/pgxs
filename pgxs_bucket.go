@@ -8,8 +8,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Bucket — ручка для работы с конкретным бакетом (схемой).
-// Схема уже привязана к ручке и подставляется во все SQL автоматически.
+// Bucket — API для работы с конкретным бакетом (схемой).
+// Схема уже привязана к API бакета и подставляется во все SQL автоматически.
 // Реализует pgx-подобные методы Exec/Query/QueryRow/SendBatch/Begin/BeginTx,
 // поэтому репозитории могут зависеть от собственного узкого интерфейса
 // и не импортировать pgxs.Client.
@@ -22,7 +22,7 @@ type Bucket struct {
 	role   ClusterRole
 }
 
-// resolveIDForRole создаёт ручку бакета для указанного ID и роли.
+// resolveIDForRole создаёт API бакета для указанного ID и роли.
 func (c *Client) resolveIDForRole(id BucketID, role ClusterRole) (*Bucket, error) {
 	shard, schema, pool, err := c.bucketTargetForRole(id, role)
 	if err != nil {
@@ -38,7 +38,7 @@ func (c *Client) resolveIDForRole(id BucketID, role ClusterRole) (*Bucket, error
 	}, nil
 }
 
-// resolveKeyForRole вычисляет ID бакета по ключу и создаёт ручку для указанной роли.
+// resolveKeyForRole вычисляет ID бакета по ключу и создаёт API бакета для указанной роли.
 func (c *Client) resolveKeyForRole(key Prehasher, role ClusterRole) (*Bucket, error) {
 	if err := c.ensureOpen(); err != nil {
 		return nil, err
@@ -50,13 +50,13 @@ func (c *Client) resolveKeyForRole(key Prehasher, role ClusterRole) (*Bucket, er
 	return c.resolveIDForRole(bucketID, role)
 }
 
-// ResolveID возвращает ручку для бакета с указанным ID на роли этого клиента.
+// ResolveID возвращает API бакета с указанным ID на роли этого клиента.
 // Для корневого *Client это RoleMaster; для представления из WithRole — его роль.
 func (c *Client) ResolveID(id BucketID) (*Bucket, error) {
 	return c.resolveIDForRole(id, c.role)
 }
 
-// ResolveKey возвращает ручку для бакета, вычисленного по ключу, на роли этого клиента.
+// ResolveKey возвращает API бакета, вычисленного по ключу, на роли этого клиента.
 func (c *Client) ResolveKey(key Prehasher) (*Bucket, error) {
 	return c.resolveKeyForRole(key, c.role)
 }

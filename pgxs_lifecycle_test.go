@@ -515,7 +515,7 @@ func TestClient_ShutdownDrainsTransaction(t *testing.T) {
 		_, err = tx.Exec(t.Context(), `UPDATE {schema}.users SET name = $1`, "Bob")
 		require.NoError(t, err)
 
-		// Новая транзакция через старую ручку бакета отклоняется.
+		// Новая транзакция через ранее полученный объект Bucket отклоняется.
 		_, err = b.Begin(t.Context())
 		require.ErrorIs(t, err, pgxs.ErrClientClosed)
 

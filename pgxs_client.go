@@ -160,8 +160,8 @@ func (c *Client) bucketTargetForRole(
 	bucketID BucketID,
 	role ClusterRole,
 ) (shard, schema string, pool Pool, err error) {
-	// Во время draining/closed клиента не резолвим новые ручки: вызывающий
-	// должен получить ErrClientClosed, а не ошибку пула/маппинга.
+	// Во время draining/closed клиента не создаём новые объекты Bucket:
+	// вызывающий должен получить ErrClientClosed, а не ошибку пула/маппинга.
 	if err := c.ensureOpen(); err != nil {
 		return "", "", nil, err
 	}
