@@ -1209,6 +1209,20 @@ go test -count=1 ./...
 
 Юнит-тесты используют моки и не требуют PostgreSQL.
 
+### Покрытие тестов
+
+```bash
+make coverage
+```
+
+`make coverage` запускает юнит-тесты с `-coverprofile`, печатает общее покрытие и покрытие изменённых statement'ов (если задан `COVERAGE_BASE_REF`) и завершается ошибкой при нарушении порогов:
+
+- `COVERAGE_MIN_TOTAL` — минимальное общее покрытие, % (по умолчанию `90`);
+- `COVERAGE_MIN_DIFF` — минимальное покрытие изменённых statement'ов, % (по умолчанию `80`);
+- `COVERAGE_BASE_REF` — git ref для расчёта покрытия изменений, например `origin/master`; если не задан, проверяется только общее покрытие.
+
+Покрытие считается по unit-тестам корневого пакета `github.com/s-ilyin/pgxs` (без `mocks` и интеграционных тестов). В CI это отдельная job `coverage`: пороги можно переопределить через repository variables `COVERAGE_MIN_TOTAL` и `COVERAGE_MIN_DIFF` либо через входы `coverage_min_total`, `coverage_min_diff`, `coverage_base_ref` при ручном `workflow_dispatch`. На PR покрытие изменений считается относительно base-коммита PR; если изменённые файлы не содержат исполняемых statement'ов (например, только тесты или документация), проверка покрытия изменений пропускается.
+
 ### Линтер
 
 ```bash
@@ -1262,7 +1276,7 @@ go test -tags 'pgxs_integration pgxs_load' -count=1 -run '^TestLoad$' -v ./pgxs_
 
 ### CI
 
-GitHub Actions запускает `gofmt`, `go vet`, `golangci-lint`, юнит-тесты, race-тесты и интеграционные тесты на матрице версий PostgreSQL (service containers, два шарда). Проверки запускаются при открытии, переоткрытии и обновлении PR (новый коммит в ветку PR), при push в `master` и вручную через `workflow_dispatch`.
+GitHub Actions запускает отдельные job: `lint` (`gofmt`, `go vet`, `golangci-lint`), `unit tests` (юнит-тесты, race-тесты и compile-check интеграционных и нагрузочных тестов), `coverage` (общее покрытие и покрытие изменений) и `integration tests` на матрице версий PostgreSQL (service containers, два шарда). Проверки запускаются при открытии, переоткрытии и обновлении PR (новый коммит в ветку PR), при push в `master` и вручную через `workflow_dispatch`.
 
 Нагрузочный тест доступен как опциональная job `load` в том же workflow: его можно запустить вручную через `workflow_dispatch` с `run_load=true` либо добавив метку `load-test` к PR. Пока метка `load-test` установлена на PR, job `load` запускается при каждом обновлении PR; чтобы отключить его, метку нужно снять. По расписанию и на обычных push/PR без метки он не запускается. В этой job DSN реплик настроены с `default_transaction_read_only=on`, поэтому чтения через `RoleSync` и `RoleAsync` дополнительно проверяют маршрутизацию в read-only пулы.
 

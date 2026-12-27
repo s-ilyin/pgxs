@@ -6,9 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -247,7 +247,7 @@ func ensureMigrations(t *testing.T, dsn, file string) {
 	require.NoError(t, err)
 	defer func() { _ = conn.Close(ctx) }()
 
-	sqlBytes, err := os.ReadFile(filepath.Join("migrations", file))
+	sqlBytes, err := fs.ReadFile(os.DirFS("migrations"), file)
 	require.NoError(t, err)
 	_, err = conn.Exec(ctx, string(sqlBytes))
 	require.NoError(t, err)

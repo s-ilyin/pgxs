@@ -22,15 +22,15 @@ type shardErrorTestItem struct {
 func newTwoShardTestRunner(
 	t *testing.T,
 ) (
-	db *fakeRunner,
-	items []shardErrorTestItem,
-	prehasher func(shardErrorTestItem) []byte,
-	query func(pgxs.BucketID, shardErrorTestItem) (string, []any),
+	*fakeRunner,
+	[]shardErrorTestItem,
+	func(shardErrorTestItem) []byte,
+	func(pgxs.BucketID, shardErrorTestItem) (string, []any),
 ) {
 	t.Helper()
 
-	prehasher = func(item shardErrorTestItem) []byte { return []byte(item.ID) }
-	items = []shardErrorTestItem{{ID: "1"}, {ID: "2"}}
+	prehasher := func(item shardErrorTestItem) []byte { return []byte(item.ID) }
+	items := []shardErrorTestItem{{ID: "1"}, {ID: "2"}}
 
 	b1 := pgxs.BucketIdFromHash(prehasher(items[0]), 4)
 	b2 := pgxs.BucketIdFromHash(prehasher(items[1]), 4)
@@ -45,8 +45,8 @@ func newTwoShardTestRunner(
 	mapping[b1] = "shard_1"
 	mapping[b2] = "shard_2"
 
-	db = newFakeRunner(mapping)
-	query = func(_ pgxs.BucketID, _ shardErrorTestItem) (string, []any) {
+	db := newFakeRunner(mapping)
+	query := func(_ pgxs.BucketID, _ shardErrorTestItem) (string, []any) {
 		return `SELECT 1`, nil
 	}
 	return db, items, prehasher, query
@@ -120,7 +120,7 @@ func TestMultiShardError(t *testing.T) {
 	require.Nil(t, nilMulti.Shards())
 
 	empty := &pgxs.MultiShardError{}
-	require.Equal(t, "", empty.Error())
+	require.Empty(t, empty.Error())
 	require.Nil(t, empty.Unwrap())
 	require.Empty(t, empty.Shards())
 }

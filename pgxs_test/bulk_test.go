@@ -300,7 +300,7 @@ func TestForEachRow(t *testing.T) {
 		env.reset(t)
 
 		var all []testUser
-		for bucket := pgxs.BucketID(0); bucket < pgxs.BucketID(testBuckets); bucket++ {
+		for bucket := range pgxs.BucketID(testBuckets) {
 			users := usersForBucket("foreach-all", bucket, 2)
 			env.insert(t, bucket, users...)
 			all = append(all, users...)
@@ -324,7 +324,7 @@ func TestForEachRow(t *testing.T) {
 			want []string
 			all  []testUser
 		)
-		for bucket := pgxs.BucketID(0); bucket < pgxs.BucketID(testBuckets); bucket++ {
+		for bucket := range pgxs.BucketID(testBuckets) {
 			users := usersForBucket("foreach-filter", bucket, 2)
 			for i := range users {
 				users[i].Age = 10 + i*30
@@ -357,7 +357,7 @@ func TestForEachRow(t *testing.T) {
 		env.reset(t)
 
 		var all []testUser
-		for bucket := pgxs.BucketID(0); bucket < pgxs.BucketID(testBuckets); bucket++ {
+		for bucket := range pgxs.BucketID(testBuckets) {
 			users := usersForBucket("foreach-scan-err", bucket, 2)
 			env.insert(t, bucket, users...)
 			all = append(all, users...)

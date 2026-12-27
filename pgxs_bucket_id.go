@@ -2,6 +2,7 @@ package pgxs
 
 import (
 	"errors"
+	"math"
 	"strconv"
 )
 
@@ -39,9 +40,9 @@ func (m MaxBucketID) LessOrEqual(id BucketID) bool {
 	return uint(m) <= uint(id)
 }
 
-// Validate проверяет, что BucketID находится в допустимом диапазоне [0, max).
-func (b BucketID) Validate(max MaxBucketID) error {
-	if uint(b) >= uint(max) {
+// Validate проверяет, что BucketID находится в допустимом диапазоне [0, maxBucketID).
+func (b BucketID) Validate(maxBucketID MaxBucketID) error {
+	if uint(b) >= uint(maxBucketID) {
 		return errors.New("bucket BucketID out of range")
 	}
 	return nil
@@ -53,12 +54,20 @@ func (b BucketID) Int() int {
 }
 
 // Int32 возвращает BucketID как int32 (для совместимости с существующим кодом).
+// При переполнении возвращается math.MaxInt32.
 func (b BucketID) Int32() int32 {
+	if b > math.MaxInt32 {
+		return math.MaxInt32
+	}
 	return int32(b)
 }
 
 // Int64 возвращает BucketID как int64 (для совместимости с существующим кодом).
+// При переполнении возвращается math.MaxInt64.
 func (b BucketID) Int64() int64 {
+	if uint64(b) > math.MaxInt64 {
+		return math.MaxInt64
+	}
 	return int64(b)
 }
 
@@ -68,12 +77,12 @@ func (b BucketID) Uint() uint {
 }
 
 // FromInt создаёт BucketID из int с проверкой диапазона.
-func FromInt(id int, max MaxBucketID) (BucketID, error) {
+func FromInt(id int, maxBucketID MaxBucketID) (BucketID, error) {
 	if id < 0 {
 		return 0, errors.New("bucket BucketID must be non-negative")
 	}
 	b := BucketID(id)
-	if err := b.Validate(max); err != nil {
+	if err := b.Validate(maxBucketID); err != nil {
 		return 0, err
 	}
 	return b, nil

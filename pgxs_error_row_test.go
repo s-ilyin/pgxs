@@ -18,7 +18,7 @@ func TestErrorRow_Scan(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, assert.AnError, err)
 		// dest остаётся нулевым (не изменяется)
-		require.Equal(t, "", dest)
+		require.Empty(t, dest)
 	})
 
 	t.Run("returns nil if error is nil", func(t *testing.T) {
@@ -39,9 +39,9 @@ func TestErrorRow_Scan(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, expectedErr, err)
 		// Все dest остаются нулевыми
-		require.Equal(t, "", a)
-		require.Equal(t, "", b)
-		require.Equal(t, "", c)
+		require.Empty(t, a)
+		require.Empty(t, b)
+		require.Empty(t, c)
 	})
 
 	t.Run("with multiple dest and non-nil error", func(t *testing.T) {
@@ -57,7 +57,7 @@ func TestErrorRow_Scan(t *testing.T) {
 		require.Equal(t, assert.AnError, err)
 		// значения не меняются
 		require.Equal(t, 0, x)
-		require.Equal(t, 0.0, y)
-		require.Equal(t, false, z)
+		require.Zero(t, y)
+		require.False(t, z)
 	})
 }

@@ -121,8 +121,12 @@ func TestClient_Shutdown(t *testing.T) {
 		require.ErrorIs(t, err, pgxs.ErrClientClosed)
 		require.Equal(t, pgxs.ErrorKindCanceled, pgxs.ClassifyError(err))
 
-		_, err = env.client.QueryBucket(ctx, 0, selectAllUsersSQL)
+		rows, err := env.client.QueryBucket(ctx, 0, selectAllUsersSQL)
 		require.ErrorIs(t, err, pgxs.ErrClientClosed)
+		require.Nil(t, rows)
+		if rows != nil {
+			rows.Close()
+		}
 
 		var id string
 		err = env.client.QueryRowBucket(ctx, 0, selectUserSQL, "missing").Scan(&id)

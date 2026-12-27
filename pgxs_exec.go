@@ -3,10 +3,8 @@ package pgxs
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/sync/errgroup"
 )
@@ -82,20 +80,9 @@ func Exec[T any](
 
 	dbRole := roleOf(db)
 
-	type rowWithBucket struct {
-		row      T
-		bucketID BucketID
-	}
-	groups := make(map[string][]rowWithBucket)
-
-	for _, row := range rows {
-		prehash := prehasher(row)
-		bucketID := BucketIdFromHash(prehash, db.Buckets())
-		shard, err := db.ShardFor(bucketID)
-		if err != nil {
-			return nil, fmt.Errorf("mapping error for bucket %d: %w", bucketID, err)
-		}
-		groups[shard] = append(groups[shard], rowWithBucket{row: row, bucketID: bucketID})
+	groups, err := groupRowsByShard(db, rows, prehasher)
+	if err != nil {
+		return nil, err
 	}
 
 	result := &ExecResult{
@@ -113,31 +100,7 @@ func Exec[T any](
 
 	for shard, entries := range groups {
 		eg.Go(func() error {
-			var tags []pgconn.CommandTag
-
-			shardErr := db.RunBatch(ctx, shard,
-				func(batch *pgx.Batch) {
-					for _, entry := range entries {
-						sql, args := query(entry.bucketID, entry.row)
-						sql = db.ReplaceSchema(sql, db.SchemaFor(entry.bucketID))
-						batch.Queue(sql, args...)
-					}
-				},
-				func(br pgx.BatchResults, batchLen int) error {
-					tags = make([]pgconn.CommandTag, 0, batchLen)
-					for i := range batchLen {
-						if err := ctx.Err(); err != nil {
-							return err
-						}
-						tag, err := br.Exec()
-						if err != nil {
-							return fmt.Errorf("query %d: %w", i, err)
-						}
-						tags = append(tags, tag)
-					}
-					return nil
-				},
-			)
+			tags, shardErr := runExecBatch(ctx, db, shard, entries, query)
 
 			mu.Lock()
 			defer mu.Unlock()

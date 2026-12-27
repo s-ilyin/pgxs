@@ -1,6 +1,7 @@
 package pgxs
 
 import (
+	"errors"
 	"fmt"
 )
 
@@ -19,10 +20,10 @@ type mapping struct {
 // newMapping строит Mapping по конфигурации и проверяет наличие шардов и маппинга.
 func newMapping(cfg *Config) (*mapping, error) {
 	if len(cfg.Shards) == 0 {
-		return nil, fmt.Errorf("no shards")
+		return nil, errors.New("no shards")
 	}
 	if len(cfg.Mapping) == 0 {
-		return nil, fmt.Errorf("mapping is empty")
+		return nil, errors.New("mapping is empty")
 	}
 
 	m := &mapping{

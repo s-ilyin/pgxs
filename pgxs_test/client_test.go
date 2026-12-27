@@ -45,7 +45,7 @@ func TestClient_ResolveID(t *testing.T) {
 func TestClient_ResolveKey(t *testing.T) {
 	env := newTestEnv(t)
 
-	for bucket := pgxs.BucketID(0); bucket < pgxs.BucketID(testBuckets); bucket++ {
+	for bucket := range pgxs.BucketID(testBuckets) {
 		t.Run(fmt.Sprintf("bucket_%d", bucket), func(t *testing.T) {
 			u := usersForBucket("resolve-key", bucket, 1)[0]
 
@@ -156,7 +156,7 @@ func TestClient_BucketHandle(t *testing.T) {
 func TestClient_ExecBucket(t *testing.T) {
 	env := newTestEnv(t)
 
-	for bucket := pgxs.BucketID(0); bucket < pgxs.BucketID(testBuckets); bucket++ {
+	for bucket := range pgxs.BucketID(testBuckets) {
 		t.Run(fmt.Sprintf("bucket_%d", bucket), func(t *testing.T) {
 			env.reset(t)
 
@@ -186,7 +186,7 @@ func TestClient_ExecBucket(t *testing.T) {
 func TestClient_ExecPrehasher(t *testing.T) {
 	env := newTestEnv(t)
 
-	for bucket := pgxs.BucketID(0); bucket < pgxs.BucketID(testBuckets); bucket++ {
+	for bucket := range pgxs.BucketID(testBuckets) {
 		t.Run(fmt.Sprintf("bucket_%d", bucket), func(t *testing.T) {
 			env.reset(t)
 
@@ -212,7 +212,7 @@ func TestClient_ExecPrehasher(t *testing.T) {
 func TestClient_QueryRowBucket(t *testing.T) {
 	env := newTestEnv(t)
 
-	for bucket := pgxs.BucketID(0); bucket < pgxs.BucketID(testBuckets); bucket++ {
+	for bucket := range pgxs.BucketID(testBuckets) {
 		t.Run(fmt.Sprintf("bucket_%d", bucket), func(t *testing.T) {
 			env.reset(t)
 
@@ -254,7 +254,7 @@ func TestClient_QueryRowBucket(t *testing.T) {
 func TestClient_QueryRowPrehasher(t *testing.T) {
 	env := newTestEnv(t)
 
-	for bucket := pgxs.BucketID(0); bucket < pgxs.BucketID(testBuckets); bucket++ {
+	for bucket := range pgxs.BucketID(testBuckets) {
 		t.Run(fmt.Sprintf("bucket_%d", bucket), func(t *testing.T) {
 			env.reset(t)
 
@@ -289,7 +289,7 @@ func TestClient_QueryBucket(t *testing.T) {
 	env := newTestEnv(t)
 	env.reset(t)
 
-	for bucket := pgxs.BucketID(0); bucket < pgxs.BucketID(testBuckets); bucket++ {
+	for bucket := range pgxs.BucketID(testBuckets) {
 		t.Run(fmt.Sprintf("bucket_%d", bucket), func(t *testing.T) {
 			want := usersForBucket("query-bucket", bucket, 2)
 			env.insert(t, bucket, want...)
@@ -305,7 +305,7 @@ func TestClient_QueryPrehasher(t *testing.T) {
 	env := newTestEnv(t)
 	env.reset(t)
 
-	for bucket := pgxs.BucketID(0); bucket < pgxs.BucketID(testBuckets); bucket++ {
+	for bucket := range pgxs.BucketID(testBuckets) {
 		t.Run(fmt.Sprintf("bucket_%d", bucket), func(t *testing.T) {
 			want := usersForBucket("query-prehasher", bucket, 2)
 			env.insert(t, bucket, want...)

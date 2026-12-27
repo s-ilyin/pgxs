@@ -3,7 +3,6 @@ package pgxs_test
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync"
 	"testing"
 
@@ -150,6 +149,7 @@ func TestObserver_BucketOperations(t *testing.T) {
 		b := resolveBucket(t, cm, 2)
 
 		rows := mocks.NewPgxRowsMock(t)
+		rows.EXPECT().Close().Return().Once()
 		cm.poolMock.EXPECT().
 			Query(mock.Anything, `SELECT * FROM bucket_2.users WHERE id = $1`, mock.Anything).
 			Return(rows, nil).
@@ -161,14 +161,19 @@ func TestObserver_BucketOperations(t *testing.T) {
 		// до исчерпания строк или Close.
 		require.NotSame(t, rows, got)
 		require.NotNil(t, got)
+		got.Close()
 
 		cm.poolMock.EXPECT().
 			Query(mock.Anything, `SELECT * FROM bucket_2.users WHERE id = $1`, mock.Anything).
 			Return(nil, assert.AnError).
 			Once()
 
-		_, err = b.Query(t.Context(), `SELECT * FROM {schema}.users WHERE id = $1`, 1)
+		errRows, err := b.Query(t.Context(), `SELECT * FROM {schema}.users WHERE id = $1`, 1)
 		require.ErrorIs(t, err, assert.AnError)
+		require.Nil(t, errRows)
+		if errRows != nil {
+			errRows.Close()
+		}
 
 		events := o.snapshot()
 		require.Len(t, events, 2)
@@ -328,6 +333,7 @@ func TestObserver_BucketOperations(t *testing.T) {
 
 		br := mocks.NewPgxBatchResultsMock(t)
 		rows := mocks.NewPgxRowsMock(t)
+		rows.EXPECT().Close().Return().Once()
 		cm.poolMock.EXPECT().SendBatch(mock.Anything, mock.Anything).Return(br).Once()
 		br.EXPECT().Query().Return(rows, nil).Once()
 		br.EXPECT().QueryRow().Return(cm.pgxRowMock).Once()
@@ -341,6 +347,7 @@ func TestObserver_BucketOperations(t *testing.T) {
 		gotRows, err := got.Query()
 		require.NoError(t, err)
 		require.Same(t, rows, gotRows)
+		gotRows.Close()
 
 		row := got.QueryRow()
 		require.NotNil(t, row)
@@ -497,6 +504,7 @@ func TestObserver_WrapTxOperations(t *testing.T) {
 			Return(pgconn.NewCommandTag("UPDATE 1"), nil).
 			Once()
 		rows := mocks.NewPgxRowsMock(t)
+		rows.EXPECT().Close().Return().Once()
 		cm.pgxTxMock.EXPECT().
 			Query(mock.Anything, `SELECT * FROM bucket_0.users WHERE id = $1`, mock.Anything).
 			Return(rows, nil).
@@ -507,6 +515,7 @@ func TestObserver_WrapTxOperations(t *testing.T) {
 		gotRows, err := tx.Query(t.Context(), `SELECT * FROM {schema}.users WHERE id = $1`, 1)
 		require.NoError(t, err)
 		require.Same(t, rows, gotRows)
+		gotRows.Close()
 
 		cm.pgxTxMock.EXPECT().
 			Exec(mock.Anything, `UPDATE bucket_0.users SET name = $1`, mock.Anything).
@@ -892,8 +901,8 @@ func TestClient_Ping(t *testing.T) {
 		require.Error(t, err)
 		require.ErrorIs(t, err, pingErr)
 		require.ErrorIs(t, err, poolErr)
-		require.True(t, strings.Contains(err.Error(), "shard_1"))
-		require.True(t, strings.Contains(err.Error(), "shard_2"))
+		require.Contains(t, err.Error(), "shard_1")
+		require.Contains(t, err.Error(), "shard_2")
 
 		var multi *pgxs.MultiShardError
 		require.ErrorAs(t, err, &multi)

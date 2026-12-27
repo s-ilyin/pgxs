@@ -3,7 +3,6 @@ package pgxs
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -45,20 +44,9 @@ func Query[T any, R any](
 
 	dbRole := roleOf(db)
 
-	type rowWithBucket struct {
-		row      T
-		bucketID BucketID
-	}
-	groups := make(map[string][]rowWithBucket)
-
-	for _, row := range src {
-		prehash := prehasher(row)
-		bucketID := BucketIdFromHash(prehash, db.Buckets())
-		shard, err := db.ShardFor(bucketID)
-		if err != nil {
-			return nil, fmt.Errorf("mapping error for bucket %d: %w", bucketID, err)
-		}
-		groups[shard] = append(groups[shard], rowWithBucket{row: row, bucketID: bucketID})
+	groups, err := groupRowsByShard(db, src, prehasher)
+	if err != nil {
+		return nil, err
 	}
 
 	if len(groups) == 0 {
@@ -77,55 +65,14 @@ func Query[T any, R any](
 
 	for shard, entries := range groups {
 		eg.Go(func() error {
-			var shardResult []R
-
-			shardErr := db.RunBatch(egctx, shard,
-				func(batch *pgx.Batch) {
-					for _, entry := range entries {
-						sql, args := query(entry.bucketID, entry.row)
-						sql = db.ReplaceSchema(sql, db.SchemaFor(entry.bucketID))
-						batch.Queue(sql, args...)
-					}
-				},
-				func(br pgx.BatchResults, batchLen int) error {
-					shardResult = shardResult[:0]
-					for i := range batchLen {
-						if err := egctx.Err(); err != nil {
-							return err
-						}
-
-						rows, err := br.Query()
-						if err != nil {
-							return fmt.Errorf("query %d: %w", i, err)
-						}
-
-						for rows.Next() {
-							res, err := scanRows(rows)
-							if err != nil {
-								rows.Close()
-								return fmt.Errorf("scanRows on query %d: %w", i, err)
-							}
-							shardResult = append(shardResult, res)
-						}
-						rows.Close()
-						if err := rows.Err(); err != nil {
-							return fmt.Errorf("rows iteration error on query %d: %w", i, err)
-						}
-					}
-					return nil
-				},
-			)
-
+			shardResult, shardErr := runQueryBatch(egctx, db, shard, entries, query, scanRows)
+			mu.Lock()
+			defer mu.Unlock()
 			if shardErr != nil {
-				mu.Lock()
 				errs = append(errs, newShardErrorForRole(shard, dbRole, shardErr))
-				mu.Unlock()
 				return nil // не прерываем errgroup — другие шарды продолжают работу
 			}
-
-			mu.Lock()
 			result = append(result, shardResult...)
-			mu.Unlock()
 			return nil
 		})
 	}

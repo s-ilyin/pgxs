@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -71,6 +72,7 @@ type loadWorkerResult struct {
 	rolledBackRows int64
 }
 
+//nolint:gocognit,gocyclo // линейный сценарий нагрузочного теста: подготовка, воркеры, проверки и метрики.
 func TestLoad(t *testing.T) {
 	cfg := loadConfigFromEnv(t)
 	env := newTestEnv(t,
@@ -317,7 +319,7 @@ func TestLoad(t *testing.T) {
 	for _, stat := range totalStats {
 		totalOps += stat.ops
 	}
-	require.Greater(t, totalOps, int64(0), "load test must complete at least one operation")
+	require.Positive(t, totalOps, "load test must complete at least one operation")
 
 	expectedRows := int64(len(seedUsers)) + totalInsertedRows
 	require.Equal(t, expectedRows, int64(env.totalUsers(t)),
@@ -358,9 +360,7 @@ func TestLoad(t *testing.T) {
 	sort.Strings(opKeys)
 	for _, key := range opKeys {
 		stat := totalStats[key]
-		sort.Slice(stat.latencies, func(i, j int) bool {
-			return stat.latencies[i] < stat.latencies[j]
-		})
+		slices.Sort(stat.latencies)
 		p50 := latencyPercentile(stat.latencies, 0.50)
 		p95 := latencyPercentile(stat.latencies, 0.95)
 		p99 := latencyPercentile(stat.latencies, 0.99)
@@ -561,7 +561,7 @@ func loadSeedUsers(t *testing.T, env *testEnv, batchSize int) ([]testUser, int) 
 
 	perBucket := max(batchSize/2, 16)
 	seedUsers := make([]testUser, 0, perBucket*int(testBuckets))
-	for bucket := pgxs.BucketID(0); bucket < pgxs.BucketID(testBuckets); bucket++ {
+	for bucket := range pgxs.BucketID(testBuckets) {
 		users := usersForBucket(fmt.Sprintf("load-seed-%d", bucket), bucket, perBucket)
 		env.insert(t, bucket, users...)
 		seedUsers = append(seedUsers, users...)
@@ -623,7 +623,7 @@ func validateLoadExecResult(kind string, result *pgxs.ExecResult, want int) (int
 func pickSeedBatch(seedUsers []testUser, state *uint64, n int) []testUser {
 	batch := make([]testUser, n)
 	for i := range batch {
-		batch[i] = seedUsers[int(nextLoadUint64(state)%uint64(len(seedUsers)))]
+		batch[i] = seedUsers[nextLoadUint64(state)%uint64(len(seedUsers))]
 	}
 	return batch
 }
@@ -676,6 +676,7 @@ func loadDistinctUsers(t *testing.T, env *testEnv) int {
 	return total
 }
 
+//nolint:gosec // worker — неотрицательный счётчик воркеров (0..cfg.workers-1).
 func newLoadRandom(seed uint64, worker int) uint64 {
 	state := seed ^ (uint64(worker+1) * 0x9e3779b97f4a7c15)
 	if state == 0 {
@@ -697,10 +698,7 @@ func latencyPercentile(sorted []time.Duration, p float64) time.Duration {
 	if len(sorted) == 0 {
 		return 0
 	}
-	idx := int(math.Ceil(p*float64(len(sorted)))) - 1
-	if idx < 0 {
-		idx = 0
-	}
+	idx := max(int(math.Ceil(p*float64(len(sorted))))-1, 0)
 	if idx >= len(sorted) {
 		idx = len(sorted) - 1
 	}

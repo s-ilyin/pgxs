@@ -8,19 +8,34 @@ on:
   workflow_dispatch:
     inputs:
       run_load:
-        description: "Run optional load test"
+        description: "Запустить нагрузочный тест"
         required: false
         default: false
         type: boolean
       load_duration:
-        description: "Load test duration (Go duration, e.g. 30s)"
+        description: "Длительность нагрузочного теста"
         required: false
         default: "30s"
         type: string
       load_workers:
-        description: "Number of concurrent load workers"
+        description: "Количество параллельных воркеров нагрузочного теста"
         required: false
         default: "8"
+        type: string
+      coverage_min_total:
+        description: "Минимальное общее покрытие кода в % (переменная репозитория)"
+        required: false
+        default: ""
+        type: string
+      coverage_min_diff:
+        description: "Минимальное покрытие изменённых кода в % (переменная репозитория)"
+        required: false
+        default: ""
+        type: string
+      coverage_base_ref:
+        description: "Базовая ссылка Git для расчёта покрытия изменений при ручном запуске (например, origin/master)"
+        required: false
+        default: ""
         type: string
 
 permissions:
@@ -31,8 +46,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  unit:
-    name: Unit tests
+  lint:
+    name: lint
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -63,6 +78,18 @@ jobs:
         with:
           version: v2.14.0
 
+  unit:
+    name: unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
       - name: Unit tests
         run: go test -count=1 ./...
 
@@ -82,8 +109,35 @@ jobs:
             exit 1
           fi
 
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Unit tests with coverage
+        run: |
+          go test -count=1 -covermode=atomic \
+            -coverpkg=github.com/s-ilyin/pgxs \
+            -coverprofile=coverage.out .
+
+      - name: Check coverage
+        env:
+          COVERAGE_MIN_TOTAL: ${{ github.event.inputs.coverage_min_total || vars.COVERAGE_MIN_TOTAL || '90' }}
+          COVERAGE_MIN_DIFF: ${{ github.event.inputs.coverage_min_diff || vars.COVERAGE_MIN_DIFF || '80' }}
+          COVERAGE_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before || github.event.inputs.coverage_base_ref }}
+        run: python3 .github/scripts/check_coverage.py --profile coverage.out
+
   integration:
-    name: Integration tests (PostgreSQL ${{ matrix.postgres }})
+    name: integration tests (PostgreSQL ${{ matrix.postgres }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -132,7 +186,7 @@ jobs:
         run: go test -tags=pgxs_integration -count=1 -v ./pgxs_test
 
   load:
-    name: Load test (optional)
+    name: load test (optional)
     if: >-
       (github.event_name == 'workflow_dispatch' && inputs.run_load) ||
       (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'load-test'))

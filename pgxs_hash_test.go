@@ -23,7 +23,6 @@ func TestHashKey(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := pgxs.HashKey(tt.input, tt.maxBuckets)
 			require.Less(t, got, uint(tt.maxBuckets), "hash out of range")
-			require.GreaterOrEqual(t, got, uint(0), "hash negative")
 		})
 	}
 }

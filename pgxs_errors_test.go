@@ -37,7 +37,7 @@ func TestClassifyError_Nil(t *testing.T) {
 
 	require.Equal(t, pgxs.ErrorKindNone, pgxs.ClassifyError(nil))
 	require.False(t, pgxs.IsRetryable(nil))
-	require.Equal(t, "", pgxs.SQLState(nil))
+	require.Empty(t, pgxs.SQLState(nil))
 }
 
 func TestClassifyError_PgError(t *testing.T) {
@@ -213,7 +213,7 @@ func TestSQLState_JoinedAndCustom(t *testing.T) {
 
 	t.Run("no pg error", func(t *testing.T) {
 		t.Parallel()
-		require.Equal(t, "", pgxs.SQLState(errors.New("plain error")))
+		require.Empty(t, pgxs.SQLState(errors.New("plain error")))
 	})
 
 	t.Run("custom SQLState error", func(t *testing.T) {
@@ -243,7 +243,7 @@ func TestClassifyError_SafeToRetry(t *testing.T) {
 
 	t.Run("wrapped safe marker true overrides unknown child", func(t *testing.T) {
 		t.Parallel()
-		err := fakeSafeWrapper{
+		err := fakeSafeWrapperError{
 			safe:  true,
 			inner: errors.New("system error"),
 		}
@@ -253,7 +253,7 @@ func TestClassifyError_SafeToRetry(t *testing.T) {
 
 	t.Run("safe marker true does not hide canceled context", func(t *testing.T) {
 		t.Parallel()
-		err := fakeSafeWrapper{
+		err := fakeSafeWrapperError{
 			safe:  true,
 			inner: context.Canceled,
 		}
@@ -263,7 +263,7 @@ func TestClassifyError_SafeToRetry(t *testing.T) {
 
 	t.Run("safe marker false does not hide retryable pg error", func(t *testing.T) {
 		t.Parallel()
-		err := fakeSafeWrapper{
+		err := fakeSafeWrapperError{
 			safe:  false,
 			inner: &pgconn.PgError{Code: "40001"},
 		}
@@ -284,7 +284,7 @@ func TestClassifyError_TimeoutAndConfigErrors(t *testing.T) {
 
 	t.Run("parse config error", func(t *testing.T) {
 		t.Parallel()
-		_, err := pgconn.ParseConfig("postgres://user:pass@localhost:5432/db?sslmode=invalid")
+		_, err := pgconn.ParseConfig("postgres://user@localhost:5432/db?sslmode=invalid")
 		require.Error(t, err)
 		require.ErrorAs(t, err, new(*pgconn.ParseConfigError))
 		require.Equal(t, pgxs.ErrorKindPermanent, pgxs.ClassifyError(err))
@@ -306,14 +306,14 @@ type fakeSafeError struct {
 func (e fakeSafeError) Error() string     { return "fake safe error" }
 func (e fakeSafeError) SafeToRetry() bool { return e.safe }
 
-type fakeSafeWrapper struct {
+type fakeSafeWrapperError struct {
 	inner error
 	safe  bool
 }
 
-func (e fakeSafeWrapper) Error() string     { return "fake safe wrapper" }
-func (e fakeSafeWrapper) Unwrap() error     { return e.inner }
-func (e fakeSafeWrapper) SafeToRetry() bool { return e.safe }
+func (e fakeSafeWrapperError) Error() string     { return "fake safe wrapper" }
+func (e fakeSafeWrapperError) Unwrap() error     { return e.inner }
+func (e fakeSafeWrapperError) SafeToRetry() bool { return e.safe }
 
 type fakeTimeoutError struct{}
 

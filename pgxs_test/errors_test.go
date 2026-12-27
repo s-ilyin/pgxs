@@ -24,6 +24,7 @@ func TestErrors_SQLState(t *testing.T) {
 		{
 			name: "unique violation",
 			setup: func(t *testing.T) (pgxs.BucketID, string, []any) {
+				t.Helper()
 				u := usersForBucket("err-unique", 0, 1)[0]
 				env.insert(t, 0, u)
 				return 0, insertUserSQL, []any{string(u.ID), u.Name, u.Age}
@@ -33,6 +34,7 @@ func TestErrors_SQLState(t *testing.T) {
 		{
 			name: "syntax error",
 			setup: func(t *testing.T) (pgxs.BucketID, string, []any) {
+				t.Helper()
 				return 0, `THIS IS INVALID SQL SYNTAX`, nil
 			},
 			wantState: "42601",
@@ -40,6 +42,7 @@ func TestErrors_SQLState(t *testing.T) {
 		{
 			name: "undefined table",
 			setup: func(t *testing.T) (pgxs.BucketID, string, []any) {
+				t.Helper()
 				return 2, `SELECT * FROM {schema}.missing_table`, nil
 			},
 			wantState: "42P01",
@@ -47,6 +50,7 @@ func TestErrors_SQLState(t *testing.T) {
 		{
 			name: "division by zero",
 			setup: func(t *testing.T) (pgxs.BucketID, string, []any) {
+				t.Helper()
 				return 2, `SELECT 1 / 0`, nil
 			},
 			wantState: "22012",

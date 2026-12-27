@@ -138,7 +138,7 @@ func (c *Client) StatsForRole(role ClusterRole) map[string]*pgxpool.Stat {
 // ---- Вспомогательные методы ----
 
 // resolve возвращает имя шарда и имя схемы для бакета.
-func (c *Client) resolve(bucketID BucketID) (shardName, schemaName string, err error) {
+func (c *Client) resolve(bucketID BucketID) (string, string, error) {
 	shard, err := c.ShardFor(bucketID)
 	if err != nil {
 		return "", "", err
@@ -159,17 +159,17 @@ func (c *Client) replaceSchema(sql, schema string) string {
 func (c *Client) bucketTargetForRole(
 	bucketID BucketID,
 	role ClusterRole,
-) (shard, schema string, pool Pool, err error) {
+) (string, string, Pool, error) {
 	// Во время draining/closed клиента не создаём новые объекты Bucket:
 	// вызывающий должен получить ErrClientClosed, а не ошибку пула/маппинга.
 	if err := c.ensureOpen(); err != nil {
 		return "", "", nil, err
 	}
-	shard, schema, err = c.resolve(bucketID)
+	shard, schema, err := c.resolve(bucketID)
 	if err != nil {
 		return "", "", nil, err
 	}
-	pool, err = c.wrapPool.GetPool(shard, role)
+	pool, err := c.wrapPool.GetPool(shard, role)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -177,7 +177,7 @@ func (c *Client) bucketTargetForRole(
 }
 
 // bucketTarget возвращает шард, схему и пул роли этого клиента для бакета.
-func (c *Client) bucketTarget(bucketID BucketID) (shard, schema string, pool Pool, err error) {
+func (c *Client) bucketTarget(bucketID BucketID) (string, string, Pool, error) {
 	return c.bucketTargetForRole(bucketID, c.role)
 }
 

@@ -1,3 +1,4 @@
 /scripts
 .env
 .vscode
+coverage.out

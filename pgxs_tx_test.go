@@ -42,6 +42,7 @@ func TestWrapTx(t *testing.T) {
 		t.Parallel()
 		mockTx := mocks.NewPgxTxMock(t)
 		mockRows := mocks.NewPgxRowsMock(t)
+		mockRows.EXPECT().Close().Return().Once()
 		mockTx.EXPECT().
 			Query(ctx, expectedSQL, []any{"123"}).
 			Return(mockRows, nil)
@@ -50,6 +51,7 @@ func TestWrapTx(t *testing.T) {
 		rows, err := w.Query(ctx, sqlWithPlaceholder, "123")
 		require.NoError(t, err)
 		require.NotNil(t, rows)
+		rows.Close()
 	})
 
 	t.Run("QueryRow", func(t *testing.T) {

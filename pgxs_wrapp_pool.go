@@ -3,6 +3,7 @@ package pgxs
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -57,21 +58,30 @@ type wrapPool struct {
 type PoolOption func(*pgxpool.Config)
 
 // WithPoolMaxConns устанавливает максимальное количество соединений в пуле.
-func WithPoolMaxConns(max int) PoolOption {
+func WithPoolMaxConns(maxConns int) PoolOption {
 	return func(cfg *pgxpool.Config) {
-		if max > 0 {
-			cfg.MaxConns = int32(max)
+		if maxConns > 0 {
+			cfg.MaxConns = clampPoolConns(maxConns)
 		}
 	}
 }
 
 // WithPoolMinConns устанавливает минимальное количество соединений в пуле.
-func WithPoolMinConns(min int) PoolOption {
+func WithPoolMinConns(minConns int) PoolOption {
 	return func(cfg *pgxpool.Config) {
-		if min >= 0 {
-			cfg.MinConns = int32(min)
+		if minConns >= 0 {
+			cfg.MinConns = clampPoolConns(minConns)
 		}
 	}
+}
+
+// clampPoolConns приводит размер пула к int32 без переполнения.
+func clampPoolConns(n int) int32 {
+	if n > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	//nolint:gosec // n неотрицателен и проверен на верхнюю границу int32.
+	return int32(n)
 }
 
 // WithPoolMaxConnIdleTime устанавливает время, после которого неактивное соединение закрывается.

@@ -107,6 +107,9 @@ func requireClientClosedOperations(t *testing.T, cm *clientMock, b *pgxs.Bucket)
 	rows, err := b.Query(t.Context(), `SELECT 1`)
 	require.ErrorIs(t, err, pgxs.ErrClientClosed)
 	require.Nil(t, rows)
+	if rows != nil {
+		rows.Close()
+	}
 
 	row := b.QueryRow(t.Context(), `SELECT 1`)
 	require.NotNil(t, row)
@@ -140,6 +143,9 @@ func requireClientClosedOperations(t *testing.T, cm *clientMock, b *pgxs.Bucket)
 	rows, err = cm.QueryBucket(t.Context(), 0, `SELECT 1`)
 	require.ErrorIs(t, err, pgxs.ErrClientClosed)
 	require.Nil(t, rows)
+	if rows != nil {
+		rows.Close()
+	}
 	row = cm.QueryRowBucket(t.Context(), 0, `SELECT 1`)
 	require.ErrorIs(t, row.Scan(&n), pgxs.ErrClientClosed)
 	br = cm.SendBatchBucket(t.Context(), 0, &pgx.Batch{})
@@ -150,8 +156,12 @@ func requireClientClosedOperations(t *testing.T, cm *clientMock, b *pgxs.Bucket)
 	require.ErrorIs(t, err, pgxs.ErrClientClosed)
 	_, err = cm.ExecPrehasher(t.Context(), testPrehasher("user_key"), `SELECT 1`)
 	require.ErrorIs(t, err, pgxs.ErrClientClosed)
-	_, err = cm.QueryPrehasher(t.Context(), testPrehasher("user_key"), `SELECT 1`)
+	rows, err = cm.QueryPrehasher(t.Context(), testPrehasher("user_key"), `SELECT 1`)
 	require.ErrorIs(t, err, pgxs.ErrClientClosed)
+	require.Nil(t, rows)
+	if rows != nil {
+		rows.Close()
+	}
 	row = cm.QueryRowPrehasher(t.Context(), testPrehasher("user_key"), `SELECT 1`)
 	require.ErrorIs(t, row.Scan(&n), pgxs.ErrClientClosed)
 	_, err = cm.BeginPrehasher(t.Context(), testPrehasher("user_key"))
@@ -321,6 +331,9 @@ func TestClient_ShutdownDrainsQuery(t *testing.T) {
 		rows, err := b.Query(t.Context(), `SELECT 1`)
 		require.ErrorIs(t, err, assert.AnError)
 		require.Nil(t, rows)
+		if rows != nil {
+			rows.Close()
+		}
 		require.Equal(t, 0, cm.InFlight())
 
 		cm.wrapPoolMock.EXPECT().Close().Once()
@@ -341,6 +354,9 @@ func TestClient_ShutdownDrainsQuery(t *testing.T) {
 		rows, err := b.Query(t.Context(), `SELECT 1`)
 		require.NoError(t, err)
 		require.Nil(t, rows)
+		if rows != nil {
+			rows.Close()
+		}
 		require.Equal(t, 0, cm.InFlight())
 
 		cm.wrapPoolMock.EXPECT().Close().Once()
@@ -873,11 +889,9 @@ func TestClient_ConcurrentShutdown(t *testing.T) {
 	shutdownErrs := make(chan error, shutdowns)
 	var wg sync.WaitGroup
 	for range shutdowns {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			shutdownErrs <- cm.Shutdown(ctx)
-		}()
+		})
 	}
 
 	waitSignal(t, closeStarted, "wrapPool.Close start")

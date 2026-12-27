@@ -2,6 +2,7 @@ package pgxs
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -69,6 +70,8 @@ func LoadConfig(r io.Reader) (Config, error) {
 }
 
 // LoadConfigFile открывает файл, читает и валидирует JSON-конфигурацию.
+//
+//nolint:gosec // путь к файлу конфигурации задаёт вызывающий код.
 func LoadConfigFile(filename string) (Config, error) {
 	f, err := os.Open(filename)
 	if err != nil {
@@ -85,13 +88,13 @@ func (c Config) Validate() error {
 		return fmt.Errorf("buckets must be positive, got %d", c.Buckets)
 	}
 	if strings.TrimSpace(c.SchemaPrefix) == "" {
-		return fmt.Errorf("schema_prefix cannot be empty")
+		return errors.New("schema_prefix cannot be empty")
 	}
 	if len(c.Shards) == 0 {
-		return fmt.Errorf("at least one shard required")
+		return errors.New("at least one shard required")
 	}
 	if len(c.Mapping) == 0 {
-		return fmt.Errorf("mapping must be explicitly defined for all buckets")
+		return errors.New("mapping must be explicitly defined for all buckets")
 	}
 
 	shardNames := make(map[string]bool)

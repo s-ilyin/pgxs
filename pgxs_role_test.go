@@ -41,11 +41,11 @@ func TestConfig_ValidateRoles(t *testing.T) {
 		cfg := roleTestConfig(
 			pgxs.Shard{
 				Name:      "shard_1",
-				MasterDSN: "postgres://user:pass@localhost:5432/db",
-				SyncDSN:   "postgres://user:pass@localhost:5433/db",
-				AsyncDSN:  "postgres://user:pass@localhost:5434/db",
+				MasterDSN: "postgres://user@localhost:5432/db",
+				SyncDSN:   "postgres://user@localhost:5433/db",
+				AsyncDSN:  "postgres://user@localhost:5434/db",
 			},
-			pgxs.Shard{Name: "shard_2", MasterDSN: "postgres://user:pass@localhost:5432/db2"},
+			pgxs.Shard{Name: "shard_2", MasterDSN: "postgres://user@localhost:5432/db2"},
 		)
 		require.NoError(t, cfg.Validate())
 	})
@@ -113,7 +113,7 @@ func TestNew_InvalidReplicaDSNFailsBeforeConnecting(t *testing.T) {
 			name: "sync",
 			shard: pgxs.Shard{
 				Name:      "shard_1",
-				MasterDSN: "postgres://user:pass@localhost:5432/db",
+				MasterDSN: "postgres://user@localhost:5432/db",
 				SyncDSN:   "invalid-dsn://%%%",
 			},
 			role: "sync",
@@ -122,7 +122,7 @@ func TestNew_InvalidReplicaDSNFailsBeforeConnecting(t *testing.T) {
 			name: "async",
 			shard: pgxs.Shard{
 				Name:      "shard_1",
-				MasterDSN: "postgres://user:pass@localhost:5432/db",
+				MasterDSN: "postgres://user@localhost:5432/db",
 				AsyncDSN:  "invalid-dsn://%%%",
 			},
 			role: "async",
@@ -136,7 +136,7 @@ func TestNew_InvalidReplicaDSNFailsBeforeConnecting(t *testing.T) {
 			// раньше любых сетевых подключений.
 			cfg.Shards = append(cfg.Shards, pgxs.Shard{
 				Name:      "shard_2",
-				MasterDSN: "postgres://user:pass@localhost:1/db2",
+				MasterDSN: "postgres://user@localhost:1/db2",
 			})
 
 			client, err := pgxs.New(context.Background(), cfg)

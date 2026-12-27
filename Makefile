@@ -11,6 +11,10 @@ MOCKERY ?= mockery
 MOCKERY_VERSION ?= v3.7.4
 GOLANGCI_LINT ?= golangci-lint
 GOLANGCI_LINT_VERSION ?= v2.14.0
+COVERAGE_PROFILE ?= coverage.out
+COVERAGE_MIN_TOTAL ?= 90
+COVERAGE_MIN_DIFF ?= 80
+COVERAGE_BASE_REF ?=
 
 .PHONY: help
 help:
@@ -25,6 +29,7 @@ help:
 	@echo "  make lint-install        - Установить golangci-lint $(GOLANGCI_LINT_VERSION)"
 	@echo "  make lint                - Запустить golangci-lint"
 	@echo "  make test                - Запустить юнит-тесты"
+	@echo "  make coverage            - Проверить покрытие юнит-тестами (COVERAGE_MIN_TOTAL, COVERAGE_MIN_DIFF, COVERAGE_BASE_REF)"
 	@echo "  make integration-test    - Запустить интеграционные тесты на локальном PostgreSQL"
 	@echo "  make clean               - Остановить контейнеры и удалить данные"
 	@echo "  make shell-shard_1       - Подключиться к psql на shard_1"
@@ -72,6 +77,12 @@ lint:
 .PHONY: test
 test:
 	go test -count=1 ./...
+
+.PHONY: coverage
+coverage:
+	go test -count=1 -covermode=atomic -coverpkg=github.com/s-ilyin/pgxs -coverprofile=$(COVERAGE_PROFILE) .
+	COVERAGE_MIN_TOTAL=$(COVERAGE_MIN_TOTAL) COVERAGE_MIN_DIFF=$(COVERAGE_MIN_DIFF) COVERAGE_BASE_REF=$(COVERAGE_BASE_REF) \
+		python3 .github/scripts/check_coverage.py --profile $(COVERAGE_PROFILE)
 
 .PHONY: integration-test
 integration-test: up

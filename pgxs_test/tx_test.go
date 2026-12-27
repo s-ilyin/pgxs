@@ -150,6 +150,7 @@ func TestClient_BeginFuncs(t *testing.T) {
 		{
 			name: "Bucket_BeginFunc",
 			run: func(t *testing.T, env *testEnv, _ pgxs.BucketID, key testKey, fn func(pgx.Tx) error) error {
+				t.Helper()
 				b, err := env.client.ResolveKey(key)
 				if err != nil {
 					return err
@@ -160,6 +161,7 @@ func TestClient_BeginFuncs(t *testing.T) {
 		{
 			name: "Bucket_BeginTxFunc",
 			run: func(t *testing.T, env *testEnv, _ pgxs.BucketID, key testKey, fn func(pgx.Tx) error) error {
+				t.Helper()
 				b, err := env.client.ResolveKey(key)
 				if err != nil {
 					return err
@@ -170,12 +172,14 @@ func TestClient_BeginFuncs(t *testing.T) {
 		{
 			name: "Client_BeginBucketFunc",
 			run: func(t *testing.T, env *testEnv, bucket pgxs.BucketID, _ testKey, fn func(pgx.Tx) error) error {
+				t.Helper()
 				return env.client.BeginBucketFunc(t.Context(), bucket, fn)
 			},
 		},
 		{
 			name: "Client_BeginTxBucketFunc",
 			run: func(t *testing.T, env *testEnv, bucket pgxs.BucketID, _ testKey, fn func(pgx.Tx) error) error {
+				t.Helper()
 				return env.client.BeginTxBucketFunc(t.Context(), bucket,
 					pgx.TxOptions{IsoLevel: pgx.Serializable}, fn)
 			},
@@ -183,12 +187,14 @@ func TestClient_BeginFuncs(t *testing.T) {
 		{
 			name: "Client_BeginPrehasherFunc",
 			run: func(t *testing.T, env *testEnv, _ pgxs.BucketID, key testKey, fn func(pgx.Tx) error) error {
+				t.Helper()
 				return env.client.BeginPrehasherFunc(t.Context(), key, fn)
 			},
 		},
 		{
 			name: "Client_BeginTxPrehasherFunc",
 			run: func(t *testing.T, env *testEnv, _ pgxs.BucketID, key testKey, fn func(pgx.Tx) error) error {
+				t.Helper()
 				return env.client.BeginTxPrehasherFunc(t.Context(), key,
 					pgx.TxOptions{IsoLevel: pgx.Serializable}, fn)
 			},

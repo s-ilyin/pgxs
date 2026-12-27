@@ -220,6 +220,8 @@ func (c *Client) startClose() chan struct{} {
 // Shutdown идемпотентен и безопасен для конкурентных вызовов: все вызовы
 // разделяют одни и те же каналы drainedCh/closedCh и один вызов wrapPool.Close().
 // Вызов на представлении из WithRole останавливает общий базовый клиент.
+//
+//nolint:contextcheck // nil context здесь явно трактуется как context.Background().
 func (c *Client) Shutdown(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -310,7 +312,8 @@ type leasedRows struct {
 // Next возвращает следующую строку. Когда строки закончились (Next вернул
 // false, в том числе из-за ошибки), lease освобождается: pgx в этот момент
 // уже закрывает набор строк.
-func (r *leasedRows) Next() (ok bool) {
+func (r *leasedRows) Next() bool {
+	var ok bool
 	// Defer освобождает lease не только при обычном окончании строк,
 	// но и при панике нижележащего Next.
 	defer func() {
@@ -318,7 +321,8 @@ func (r *leasedRows) Next() (ok bool) {
 			r.lease.Release()
 		}
 	}()
-	return r.Rows.Next()
+	ok = r.Rows.Next()
+	return ok
 }
 
 // Close закрывает строки и освобождает lease. Повторный вызов безопасен:

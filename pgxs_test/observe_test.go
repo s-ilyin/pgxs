@@ -153,9 +153,12 @@ func TestObserver_Operations(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []testUser{u}, scanTestUsers(t, rows))
 
-		_, err = env.client.QueryBucket(t.Context(), 2,
+		errRows, err := env.client.QueryBucket(t.Context(), 2,
 			`SELECT * FROM {schema}.missing_table`)
 		require.Error(t, err)
+		if errRows != nil {
+			errRows.Close()
+		}
 
 		events := obs.snapshot()
 		require.Len(t, events, 2)

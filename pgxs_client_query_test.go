@@ -110,6 +110,7 @@ func TestClient_QueryBucket(t *testing.T) {
 		rows, err := cm.QueryBucket(t.Context(), 1, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
 		require.NoError(t, err)
 		require.NotNil(t, rows)
+		defer rows.Close()
 	})
 
 	t.Run("pool not found wrong mapping", func(t *testing.T) {
@@ -123,9 +124,13 @@ func TestClient_QueryBucket(t *testing.T) {
 			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(nil, assert.AnError)
 
-		_, err := cm.QueryBucket(t.Context(), 1, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
+		rows, err := cm.QueryBucket(t.Context(), 1, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
 		require.Error(t, err)
 		require.ErrorIs(t, err, assert.AnError)
+		require.Nil(t, rows)
+		if rows != nil {
+			rows.Close()
+		}
 	})
 
 	t.Run("shard not found wrong mapping", func(t *testing.T) {
@@ -136,9 +141,13 @@ func TestClient_QueryBucket(t *testing.T) {
 			GetShard(pgxs.BucketID(1)).
 			Return("", assert.AnError)
 
-		_, err := cm.QueryBucket(t.Context(), 1, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
+		rows, err := cm.QueryBucket(t.Context(), 1, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
 		require.Error(t, err)
 		require.ErrorIs(t, err, assert.AnError)
+		require.Nil(t, rows)
+		if rows != nil {
+			rows.Close()
+		}
 	})
 
 	t.Run("query error", func(t *testing.T) {
@@ -155,9 +164,13 @@ func TestClient_QueryBucket(t *testing.T) {
 			Query(mock.Anything, `SELECT id FROM bucket_1.users WHERE name = $1`, mock.Anything).
 			Return(nil, assert.AnError)
 
-		_, err := cm.QueryBucket(t.Context(), 1, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
+		rows, err := cm.QueryBucket(t.Context(), 1, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
 		require.Error(t, err)
 		require.ErrorIs(t, err, assert.AnError)
+		require.Nil(t, rows)
+		if rows != nil {
+			rows.Close()
+		}
 	})
 }
 
@@ -340,6 +353,7 @@ func TestClient_QueryPrehasher(t *testing.T) {
 		rows, err := cm.QueryPrehasher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
 		require.NoError(t, err)
 		require.NotNil(t, rows)
+		defer rows.Close()
 	})
 
 	t.Run("pool not found wrong mapping", func(t *testing.T) {
@@ -355,9 +369,13 @@ func TestClient_QueryPrehasher(t *testing.T) {
 			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(nil, assert.AnError)
 
-		_, err := cm.QueryPrehasher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
+		rows, err := cm.QueryPrehasher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
 		require.Error(t, err)
 		require.ErrorIs(t, err, assert.AnError)
+		require.Nil(t, rows)
+		if rows != nil {
+			rows.Close()
+		}
 	})
 
 	t.Run("shard not found wrong mapping", func(t *testing.T) {
@@ -370,9 +388,13 @@ func TestClient_QueryPrehasher(t *testing.T) {
 			GetShard(mock.Anything).
 			Return("", assert.AnError)
 
-		_, err := cm.QueryPrehasher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
+		rows, err := cm.QueryPrehasher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
 		require.Error(t, err)
 		require.ErrorIs(t, err, assert.AnError)
+		require.Nil(t, rows)
+		if rows != nil {
+			rows.Close()
+		}
 	})
 
 	t.Run("query error", func(t *testing.T) {
@@ -391,9 +413,13 @@ func TestClient_QueryPrehasher(t *testing.T) {
 			Query(mock.Anything, `SELECT id FROM bucket_2.users WHERE name = $1`, mock.Anything).
 			Return(nil, assert.AnError)
 
-		_, err := cm.QueryPrehasher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
+		rows, err := cm.QueryPrehasher(t.Context(), key, `SELECT id FROM {schema}.users WHERE name = $1`, "Alice")
 		require.Error(t, err)
 		require.ErrorIs(t, err, assert.AnError)
+		require.Nil(t, rows)
+		if rows != nil {
+			rows.Close()
+		}
 	})
 }
 

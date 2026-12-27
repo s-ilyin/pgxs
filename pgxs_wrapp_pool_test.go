@@ -147,7 +147,7 @@ func TestNewPool(t *testing.T) {
 			Buckets:      4,
 			SchemaPrefix: "bucket_",
 			Shards: []pgxs.Shard{
-				{Name: "shard_1", MasterDSN: "postgres://user:pass@localhost:1/db"},
+				{Name: "shard_1", MasterDSN: "postgres://user@localhost:1/db"},
 			},
 			Mapping: []pgxs.BucketMapping{
 				{Bucket: 0, Shard: "shard_1"},
