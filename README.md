@@ -1262,9 +1262,9 @@ go test -tags 'pgxs_integration pgxs_load' -count=1 -run '^TestLoad$' -v ./pgxs_
 
 ### CI
 
-GitHub Actions запускает `gofmt`, `go vet`, `golangci-lint`, юнит-тесты, race-тесты и интеграционные тесты на матрице версий PostgreSQL (service containers, два шарда). Интеграционные тесты запускаются на `pull_request`, push в `master`/`release-*` и вручную через `workflow_dispatch`.
+GitHub Actions запускает `gofmt`, `go vet`, `golangci-lint`, юнит-тесты, race-тесты и интеграционные тесты на матрице версий PostgreSQL (service containers, два шарда). Проверки запускаются при открытии, переоткрытии и обновлении PR (новый коммит в ветку PR), при push в `master` и вручную через `workflow_dispatch`.
 
-Нагрузочный тест доступен как опциональная job `load` в том же workflow: его можно запустить вручную через `workflow_dispatch` с `run_load=true` либо добавив метку `load-test` к PR. По расписанию и на обычных push/PR он не запускается. В этой job DSN реплик настроены с `default_transaction_read_only=on`, поэтому чтения через `RoleSync` и `RoleAsync` дополнительно проверяют маршрутизацию в read-only пулы.
+Нагрузочный тест доступен как опциональная job `load` в том же workflow: его можно запустить вручную через `workflow_dispatch` с `run_load=true` либо добавив метку `load-test` к PR. Пока метка `load-test` установлена на PR, job `load` запускается при каждом обновлении PR; чтобы отключить его, метку нужно снять. По расписанию и на обычных push/PR без метки он не запускается. В этой job DSN реплик настроены с `default_transaction_read_only=on`, поэтому чтения через `RoleSync` и `RoleAsync` дополнительно проверяют маршрутизацию в read-only пулы.
 
 ---
 
