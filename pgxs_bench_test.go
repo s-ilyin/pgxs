@@ -1,9 +1,9 @@
-package pgxs
+package pgxs_test
 
 import (
-	"strconv"
 	"testing"
 
+	"github.com/s-ilyin/pgxs"
 	"github.com/stretchr/testify/require"
 )
 
@@ -11,12 +11,12 @@ import (
 // Вызывается на каждый элемент в Query/Exec/ForEachRow — это hot path.
 func BenchmarkBucketIdFromHash(b *testing.B) {
 	key := []byte("user_12345")
-	const buckets MaxBuckets = 256
+	const buckets pgxs.MaxBucketID = 256
 
 	b.ReportAllocs()
 
 	for b.Loop() {
-		_ = BucketIdFromHash(key, buckets)
+		_ = pgxs.BucketIdFromHash(key, buckets)
 	}
 }
 
@@ -25,33 +25,28 @@ func BenchmarkBucketIdFromHash(b *testing.B) {
 func BenchmarkClientResolve(b *testing.B) {
 	const buckets = 256
 
-	cfg := &Config{
+	cfg := pgxs.Config{
 		Buckets:      buckets,
 		SchemaPrefix: "bucket_",
-		Shards: []Shard{
-			{Name: "shard_1", DSN: "postgres://localhost:5432/db"},
+		Shards: []pgxs.Shard{
+			{Name: "shard_1", MasterDSN: "postgres://localhost:5432/db"},
 		},
-		Mapping: make([]BucketMapping, buckets),
+		Mapping: make([]pgxs.BucketMapping, buckets),
 	}
 	for i := range buckets {
-		cfg.Mapping[i] = BucketMapping{Bucket: BucketID(i), Shard: "shard_1"}
+		cfg.Mapping[i] = pgxs.BucketMapping{Bucket: pgxs.BucketID(i), Shard: "shard_1"}
 	}
 
-	m, err := newMapping(cfg)
+	m, err := pgxs.NewMappingForTest(&cfg)
 	require.NoError(b, err)
 
-	c := &Client{
-		config:      cfg,
-		mapping:     m,
-		schemaNames: make([]string, cfg.Buckets),
-	}
-	for i := range int(cfg.Buckets) {
-		c.schemaNames[i] = cfg.SchemaPrefix + strconv.Itoa(i)
-	}
+	c := pgxs.NewTestClient(cfg, m, nil)
 
 	b.ReportAllocs()
 
 	for i := 0; b.Loop(); i++ {
-		_, _, _ = c.resolve(BucketID(i % buckets))
+		id := pgxs.BucketID(i % buckets)
+		_, _ = c.ShardFor(id)
+		_ = c.SchemaFor(id)
 	}
 }

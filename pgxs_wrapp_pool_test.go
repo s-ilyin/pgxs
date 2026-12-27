@@ -1,11 +1,13 @@
-package pgxs
+package pgxs_test
 
 import (
 	"context"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/s-ilyin/pgxs"
 	"github.com/stretchr/testify/require"
 )
 
@@ -19,11 +21,11 @@ func TestPoolOptions(t *testing.T) {
 		cfg, err := pgxpool.ParseConfig("postgres://localhost:5432/db")
 		require.NoError(t, err)
 
-		WithPoolMaxConns(10)(cfg)
+		pgxs.WithPoolMaxConns(10)(cfg)
 		require.Equal(t, int32(10), cfg.MaxConns)
 
 		// отрицательное значение не меняет конфиг
-		WithPoolMaxConns(-1)(cfg)
+		pgxs.WithPoolMaxConns(-1)(cfg)
 		require.Equal(t, int32(10), cfg.MaxConns)
 	})
 
@@ -32,15 +34,15 @@ func TestPoolOptions(t *testing.T) {
 		cfg, err := pgxpool.ParseConfig("postgres://localhost:5432/db")
 		require.NoError(t, err)
 
-		WithPoolMinConns(5)(cfg)
+		pgxs.WithPoolMinConns(5)(cfg)
 		require.Equal(t, int32(5), cfg.MinConns)
 
 		// ноль допустим
-		WithPoolMinConns(0)(cfg)
+		pgxs.WithPoolMinConns(0)(cfg)
 		require.Equal(t, int32(0), cfg.MinConns)
 
 		// отрицательное значение игнорируется
-		WithPoolMinConns(-5)(cfg)
+		pgxs.WithPoolMinConns(-5)(cfg)
 		require.Equal(t, int32(0), cfg.MinConns)
 	})
 
@@ -50,11 +52,11 @@ func TestPoolOptions(t *testing.T) {
 		require.NoError(t, err)
 
 		dur := 5 * time.Minute
-		WithPoolMaxConnIdleTime(dur)(cfg)
+		pgxs.WithPoolMaxConnIdleTime(dur)(cfg)
 		require.Equal(t, dur, cfg.MaxConnIdleTime)
 
 		// отрицательное значение игнорируется
-		WithPoolMaxConnIdleTime(-time.Second)(cfg)
+		pgxs.WithPoolMaxConnIdleTime(-time.Second)(cfg)
 		require.Equal(t, dur, cfg.MaxConnIdleTime)
 	})
 
@@ -64,7 +66,7 @@ func TestPoolOptions(t *testing.T) {
 		require.NoError(t, err)
 
 		dur := 30 * time.Second
-		WithPoolHealthCheckPeriod(dur)(cfg)
+		pgxs.WithPoolHealthCheckPeriod(dur)(cfg)
 		require.Equal(t, dur, cfg.HealthCheckPeriod)
 	})
 
@@ -74,7 +76,7 @@ func TestPoolOptions(t *testing.T) {
 		require.NoError(t, err)
 
 		dur := 1 * time.Hour
-		WithPoolMaxConnLifetime(dur)(cfg)
+		pgxs.WithPoolMaxConnLifetime(dur)(cfg)
 		require.Equal(t, dur, cfg.MaxConnLifetime)
 	})
 
@@ -84,7 +86,7 @@ func TestPoolOptions(t *testing.T) {
 		require.NoError(t, err)
 
 		called := false
-		WithPoolConnConfig(func(c *pgxpool.Config) {
+		pgxs.WithPoolConnConfig(func(c *pgxpool.Config) {
 			called = true
 			c.MaxConns = 99
 		})(cfg)
@@ -92,73 +94,25 @@ func TestPoolOptions(t *testing.T) {
 		require.True(t, called)
 		require.Equal(t, int32(99), cfg.MaxConns)
 	})
-}
 
-// --- Тесты GetPool ---
-
-func TestWrapPool_GetPool(t *testing.T) {
-	t.Parallel()
-
-	t.Run("returns pool for existing shard", func(t *testing.T) {
+	t.Run("WithPoolTracer sets pgx tracer", func(t *testing.T) {
 		t.Parallel()
-		mockPool := NewRetryPoolMock(t)
-		wp := &wrapPool{
-			pools: map[string]RetryPool{
-				"shard_1": mockPool,
-			},
-		}
-
-		pool, err := wp.GetPool("shard_1")
+		cfg, err := pgxpool.ParseConfig("postgres://localhost:5432/db")
 		require.NoError(t, err)
-		require.Same(t, mockPool, pool)
-	})
 
-	t.Run("returns error for missing shard", func(t *testing.T) {
-		t.Parallel()
-		wp := &wrapPool{
-			pools: map[string]RetryPool{},
-		}
-
-		pool, err := wp.GetPool("unknown")
-		require.Error(t, err)
-		require.Nil(t, pool)
-		require.Contains(t, err.Error(), `shard "unknown" not found`)
+		tracer := &poolTestTracer{}
+		pgxs.WithPoolTracer(tracer)(cfg)
+		require.Same(t, tracer, cfg.ConnConfig.Tracer)
 	})
 }
 
-// --- Тесты Close ---
+type poolTestTracer struct{}
 
-func TestWrapPool_Close(t *testing.T) {
-	t.Parallel()
-
-	t.Run("closes all pools", func(t *testing.T) {
-		t.Parallel()
-		pool1 := NewRetryPoolMock(t)
-		pool2 := NewRetryPoolMock(t)
-
-		pool1.EXPECT().Close().Once()
-		pool2.EXPECT().Close().Once()
-
-		wp := &wrapPool{
-			pools: map[string]RetryPool{
-				"shard_1": pool1,
-				"shard_2": pool2,
-			},
-		}
-
-		wp.Close()
-		require.Nil(t, wp.pools) // карта очищена
-	})
-
-	t.Run("close empty wrapPool is safe", func(t *testing.T) {
-		t.Parallel()
-		wp := &wrapPool{
-			pools: map[string]RetryPool{},
-		}
-		wp.Close()
-		require.Nil(t, wp.pools)
-	})
+func (t *poolTestTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
 }
+
+func (t *poolTestTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // --- Тесты newPool (требуют реальную БД) ---
 
@@ -167,13 +121,13 @@ func TestNewPool(t *testing.T) {
 
 	t.Run("fails on invalid DSN", func(t *testing.T) {
 		t.Parallel()
-		cfg := &Config{
+		cfg := pgxs.Config{
 			Buckets:      4,
 			SchemaPrefix: "bucket_",
-			Shards: []Shard{
-				{Name: "shard_1", DSN: "invalid-dsn://%%%"},
+			Shards: []pgxs.Shard{
+				{Name: "shard_1", MasterDSN: "invalid-dsn://%%%"},
 			},
-			Mapping: []BucketMapping{
+			Mapping: []pgxs.BucketMapping{
 				{Bucket: 0, Shard: "shard_1"},
 				{Bucket: 1, Shard: "shard_1"},
 				{Bucket: 2, Shard: "shard_1"},
@@ -181,7 +135,7 @@ func TestNewPool(t *testing.T) {
 			},
 		}
 
-		pool, err := newPool(context.Background(), cfg)
+		pool, err := pgxs.New(context.Background(), cfg)
 		require.Error(t, err)
 		require.Nil(t, pool)
 		require.Contains(t, err.Error(), "failed to parse DSN")
@@ -189,13 +143,13 @@ func TestNewPool(t *testing.T) {
 
 	t.Run("fails on unreachable shard", func(t *testing.T) {
 		t.Parallel()
-		cfg := &Config{
+		cfg := pgxs.Config{
 			Buckets:      4,
 			SchemaPrefix: "bucket_",
-			Shards: []Shard{
-				{Name: "shard_1", DSN: "postgres://user:pass@localhost:1/db"},
+			Shards: []pgxs.Shard{
+				{Name: "shard_1", MasterDSN: "postgres://user@localhost:1/db"},
 			},
-			Mapping: []BucketMapping{
+			Mapping: []pgxs.BucketMapping{
 				{Bucket: 0, Shard: "shard_1"},
 				{Bucket: 1, Shard: "shard_1"},
 				{Bucket: 2, Shard: "shard_1"},
@@ -206,7 +160,7 @@ func TestNewPool(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 
-		pool, err := newPool(ctx, cfg)
+		pool, err := pgxs.New(ctx, cfg)
 		require.Error(t, err)
 		require.Nil(t, pool)
 	})

@@ -1,8 +1,11 @@
-package pgxs
+package pgxs_test
 
 import (
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/s-ilyin/pgxs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -15,12 +18,12 @@ func TestClient_BeginBucket(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
 
-		bucketID := BucketID(0)
+		bucketID := pgxs.BucketID(0)
 		cm.mappingMock.EXPECT().
 			GetShard(bucketID).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			Begin(mock.Anything).
@@ -31,9 +34,9 @@ func TestClient_BeginBucket(t *testing.T) {
 		require.NotNil(t, tx)
 
 		// Проверяем, что tx является wrapTx с правильной схемой
-		impl, ok := tx.(*wrapTx)
+		_, schema, ok := pgxs.UnwrapTxForTest(tx)
 		require.True(t, ok)
-		require.Equal(t, cm.config.SchemaPrefix+bucketID.String(), impl.schema)
+		require.Equal(t, cm.config.SchemaPrefix+bucketID.String(), schema)
 	})
 
 	t.Run("pool not found", func(t *testing.T) {
@@ -41,10 +44,10 @@ func TestClient_BeginBucket(t *testing.T) {
 		cm := clientMocks(t)
 
 		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
+			GetShard(pgxs.BucketID(0)).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(nil, assert.AnError)
 
 		_, err := cm.BeginBucket(t.Context(), 0)
@@ -57,7 +60,7 @@ func TestClient_BeginBucket(t *testing.T) {
 		cm := clientMocks(t)
 
 		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
+			GetShard(pgxs.BucketID(0)).
 			Return("", assert.AnError)
 
 		_, err := cm.BeginBucket(t.Context(), 0)
@@ -70,10 +73,10 @@ func TestClient_BeginBucket(t *testing.T) {
 		cm := clientMocks(t)
 
 		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
+			GetShard(pgxs.BucketID(0)).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			Begin(mock.Anything).
@@ -85,9 +88,52 @@ func TestClient_BeginBucket(t *testing.T) {
 	})
 }
 
-// --- Begin (с PreHasher) ---
+// --- Begin (с Prehasher) ---
 
-func TestClient_Begin(t *testing.T) {
+func TestClient_BeginPrehasher_NilKey(t *testing.T) {
+	t.Parallel()
+
+	cm := clientMocks(t)
+
+	_, err := cm.BeginPrehasher(t.Context(), nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "prehasher key is nil")
+}
+
+func TestClient_BeginTxPrehasher(t *testing.T) {
+	t.Parallel()
+
+	t.Run("success", func(t *testing.T) {
+		t.Parallel()
+		cm := clientMocks(t)
+		key := testPrehasher("user_key")
+		bucketID := pgxs.BucketID(pgxs.HashKey(key.Prehash(), cm.config.Buckets))
+		opts := pgx.TxOptions{IsoLevel: pgx.Serializable}
+
+		cm.mappingMock.EXPECT().GetShard(bucketID).Return(mock.Anything, nil)
+		cm.wrapPoolMock.EXPECT().GetPool(mock.Anything, pgxs.RoleMaster).Return(cm.poolMock, nil)
+		cm.poolMock.EXPECT().BeginTx(mock.Anything, opts).Return(cm.pgxTxMock, nil)
+
+		tx, err := cm.BeginTxPrehasher(t.Context(), key, opts)
+		require.NoError(t, err)
+		require.NotNil(t, tx)
+
+		_, schema, ok := pgxs.UnwrapTxForTest(tx)
+		require.True(t, ok)
+		require.Equal(t, cm.config.SchemaPrefix+bucketID.String(), schema)
+	})
+
+	t.Run("nil key", func(t *testing.T) {
+		t.Parallel()
+		cm := clientMocks(t)
+
+		_, err := cm.BeginTxPrehasher(t.Context(), nil, pgx.TxOptions{})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "prehasher key is nil")
+	})
+}
+
+func TestClient_BeginPrehasher(t *testing.T) {
 	t.Parallel()
 
 	t.Run("success", func(t *testing.T) {
@@ -96,25 +142,25 @@ func TestClient_Begin(t *testing.T) {
 		key := testPrehasher("user_key")
 
 		// Вычисляем bucketID из ключа
-		bucketID := BucketID(HashKey(key.Prehash(), cm.config.Buckets))
+		bucketID := pgxs.BucketID(pgxs.HashKey(key.Prehash(), cm.config.Buckets))
 
 		cm.mappingMock.EXPECT().
 			GetShard(bucketID).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			Begin(mock.Anything).
 			Return(cm.pgxTxMock, nil)
 
-		tx, err := cm.BeginPreHasher(t.Context(), key)
+		tx, err := cm.BeginPrehasher(t.Context(), key)
 		require.NoError(t, err)
 		require.NotNil(t, tx)
 
-		impl, ok := tx.(*wrapTx)
+		_, schema, ok := pgxs.UnwrapTxForTest(tx)
 		require.True(t, ok)
-		require.Equal(t, cm.config.SchemaPrefix+bucketID.String(), impl.schema)
+		require.Equal(t, cm.config.SchemaPrefix+bucketID.String(), schema)
 	})
 
 	t.Run("pool not found", func(t *testing.T) {
@@ -122,15 +168,15 @@ func TestClient_Begin(t *testing.T) {
 		cm := clientMocks(t)
 		key := testPrehasher("user_key")
 
-		bucketID := BucketID(HashKey(key.Prehash(), 4))
+		bucketID := pgxs.BucketID(pgxs.HashKey(key.Prehash(), 4))
 		cm.mappingMock.EXPECT().
 			GetShard(bucketID).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(nil, assert.AnError)
 
-		_, err := cm.BeginPreHasher(t.Context(), key)
+		_, err := cm.BeginPrehasher(t.Context(), key)
 		require.Error(t, err)
 		require.ErrorIs(t, err, assert.AnError)
 	})
@@ -140,12 +186,12 @@ func TestClient_Begin(t *testing.T) {
 		cm := clientMocks(t)
 		key := testPrehasher("user_key")
 
-		bucketID := BucketID(HashKey(key.Prehash(), 4))
+		bucketID := pgxs.BucketID(pgxs.HashKey(key.Prehash(), 4))
 		cm.mappingMock.EXPECT().
 			GetShard(bucketID).
 			Return(mock.Anything, assert.AnError)
 
-		_, err := cm.BeginPreHasher(t.Context(), key)
+		_, err := cm.BeginPrehasher(t.Context(), key)
 		require.Error(t, err)
 		require.ErrorIs(t, err, assert.AnError)
 	})
@@ -155,18 +201,18 @@ func TestClient_Begin(t *testing.T) {
 		cm := clientMocks(t)
 		key := testPrehasher("user_key")
 
-		bucketID := BucketID(HashKey(key.Prehash(), 4))
+		bucketID := pgxs.BucketID(pgxs.HashKey(key.Prehash(), 4))
 		cm.mappingMock.EXPECT().
 			GetShard(bucketID).
 			Return(mock.Anything, nil)
 		cm.wrapPoolMock.EXPECT().
-			GetPool(mock.Anything).
+			GetPool(mock.Anything, pgxs.RoleMaster).
 			Return(cm.poolMock, nil)
 		cm.poolMock.EXPECT().
 			Begin(mock.Anything).
 			Return(nil, assert.AnError)
 
-		_, err := cm.BeginPreHasher(t.Context(), key)
+		_, err := cm.BeginPrehasher(t.Context(), key)
 		require.Error(t, err)
 		require.ErrorIs(t, err, assert.AnError)
 	})

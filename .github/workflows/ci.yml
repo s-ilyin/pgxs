@@ -1,0 +1,240 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      run_load:
+        description: "Запустить нагрузочный тест"
+        required: false
+        default: false
+        type: boolean
+      load_duration:
+        description: "Длительность нагрузочного теста"
+        required: false
+        default: "30s"
+        type: string
+      load_workers:
+        description: "Количество параллельных воркеров нагрузочного теста"
+        required: false
+        default: "8"
+        type: string
+      coverage_min_total:
+        description: "Минимальное общее покрытие кода в % (переменная репозитория)"
+        required: false
+        default: ""
+        type: string
+      coverage_min_diff:
+        description: "Минимальное покрытие изменённых кода в % (переменная репозитория)"
+        required: false
+        default: ""
+        type: string
+      coverage_base_ref:
+        description: "Базовая ссылка Git для расчёта покрытия изменений при ручном запуске (например, origin/master)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "The following files are not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: |
+          go vet ./...
+          go vet -tags=pgxs_integration ./...
+          go vet -tags='pgxs_integration pgxs_load' ./...
+
+      - name: Lint
+        uses: golangci/golangci-lint-action@v10.0.0
+        with:
+          version: v2.14.0
+
+  unit:
+    name: unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Unit tests
+        run: go test -count=1 ./...
+
+      - name: Unit tests with race detector
+        run: go test -count=1 -race ./...
+
+      - name: Compile integration tests
+        run: go test -tags=pgxs_integration -run '^$' -count=1 ./pgxs_test
+
+      - name: Compile load tests
+        run: go test -tags='pgxs_integration pgxs_load' -run '^$' -count=1 ./pgxs_test
+
+      - name: Check production dependencies
+        run: |
+          if go list -deps . | grep -E 'github\.com/stretchr/testify|github\.com/pashagolub/pgxmock'; then
+            echo "Production package must not depend on test-only packages"
+            exit 1
+          fi
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Unit tests with coverage
+        run: |
+          go test -count=1 -covermode=atomic \
+            -coverpkg=github.com/s-ilyin/pgxs \
+            -coverprofile=coverage.out .
+
+      - name: Check coverage
+        env:
+          COVERAGE_MIN_TOTAL: ${{ github.event.inputs.coverage_min_total || vars.COVERAGE_MIN_TOTAL || '90' }}
+          COVERAGE_MIN_DIFF: ${{ github.event.inputs.coverage_min_diff || vars.COVERAGE_MIN_DIFF || '80' }}
+          COVERAGE_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before || github.event.inputs.coverage_base_ref }}
+        run: python3 .github/scripts/check_coverage.py --profile coverage.out
+
+  integration:
+    name: integration tests (PostgreSQL ${{ matrix.postgres }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["15", "16", "17", "18"]
+    services:
+      postgres-shard-1:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_DB: testdb
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d testdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      postgres-shard-2:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_DB: testdb
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d testdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PG_SHARD_1_DSN: postgres://postgres:postgres@localhost:5432/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff
+      PG_SHARD_2_DSN: postgres://postgres:postgres@localhost:5433/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Integration tests
+        run: go test -tags=pgxs_integration -count=1 -v ./pgxs_test
+
+  load:
+    name: load test (optional)
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.run_load) ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'load-test'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres-shard-1:
+        image: postgres:17
+        env:
+          POSTGRES_DB: testdb
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d testdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      postgres-shard-2:
+        image: postgres:17
+        env:
+          POSTGRES_DB: testdb
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d testdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PG_SHARD_1_DSN: postgres://postgres:postgres@localhost:5432/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff
+      PG_SHARD_2_DSN: postgres://postgres:postgres@localhost:5433/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff
+      PG_SHARD_1_SYNC_DSN: postgres://postgres:postgres@localhost:5432/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff%20-c%20default_transaction_read_only%3Don
+      PG_SHARD_1_ASYNC_DSN: postgres://postgres:postgres@localhost:5432/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff%20-c%20default_transaction_read_only%3Don
+      PG_SHARD_2_SYNC_DSN: postgres://postgres:postgres@localhost:5433/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff%20-c%20default_transaction_read_only%3Don
+      PG_SHARD_2_ASYNC_DSN: postgres://postgres:postgres@localhost:5433/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff%20-c%20default_transaction_read_only%3Don
+      PGXS_LOAD_DURATION: ${{ github.event.inputs.load_duration || '30s' }}
+      PGXS_LOAD_WORKERS: ${{ github.event.inputs.load_workers || '8' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Load test
+        run: go test -tags='pgxs_integration pgxs_load' -count=1 -run '^TestLoad$' -v ./pgxs_test

@@ -1,3 +1,4 @@
 /scripts
 .env
-/metrics
+.vscode
+coverage.out

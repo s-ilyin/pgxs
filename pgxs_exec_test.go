@@ -1,12 +1,13 @@
-package pgxs
+package pgxs_test
 
 import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/s-ilyin/pgxs"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -18,60 +19,30 @@ func TestExec(t *testing.T) {
 		Name string
 	}
 
-	var (
-		prehasher    = func(i testItem) []byte { return []byte(i.ID) }
-		queryBuilder = func(_ BucketID, i testItem) (string, []any) {
-			return `INSERT INTO {schema}.users (id, name) VALUES ($1, $2)`, []any{i.ID, i.Name}
-		}
-	)
+	prehasher := func(i testItem) []byte { return []byte(i.ID) }
+	queryBuilder := func(_ pgxs.BucketID, i testItem) (string, []any) {
+		return `INSERT INTO {schema}.users (id, name) VALUES ($1, $2)`, []any{i.ID, i.Name}
+	}
 
-	t.Run("success single shard with tx", func(t *testing.T) {
+	t.Run("success single shard", func(t *testing.T) {
 		t.Parallel()
-		cm := clientMocks(t)
-		cm.batchTx = true // включаем транзакцию
-
+		db := newFakeRunner(map[pgxs.BucketID]string{0: "shard_1", 1: "shard_1", 2: "shard_1", 3: "shard_1"})
 		items := []testItem{{ID: "1", Name: "Alice"}}
+		bucket := pgxs.BucketIdFromHash(prehasher(items[0]), db.Buckets())
 
-		// Ожидания
-		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
-			Return("shard_1", nil)
+		db.run = func(
+			_ context.Context,
+			_ string,
+			queries []queuedQuery,
+			consume func(pgx.BatchResults, int) error,
+		) error {
+			require.Len(t, queries, 1)
+			require.Equal(t, `INSERT INTO bucket_`+bucket.String()+`.users (id, name) VALUES ($1, $2)`, queries[0].SQL)
+			require.Equal(t, []any{"1", "Alice"}, queries[0].Args)
+			return consume(&fakeBatchResults{results: []*fakeQueryResult{{tag: pgconn.NewCommandTag("INSERT 1")}}}, len(queries))
+		}
 
-		cm.wrapPoolMock.EXPECT().
-			GetPool("shard_1").
-			Return(cm.poolMock, nil)
-
-		cm.poolMock.EXPECT().
-			Acquire(mock.Anything).
-			Return(cm.connMock, nil)
-
-		cm.connMock.EXPECT().
-			Begin(mock.Anything).
-			Return(cm.pgxTxMock, nil)
-
-		cm.pgxBatchResultMock.EXPECT().
-			Exec().
-			Return(pgconn.NewCommandTag("INSERT 1"), nil)
-		cm.pgxBatchResultMock.EXPECT().
-			Close().
-			Return(nil)
-
-		cm.pgxTxMock.EXPECT().
-			SendBatch(mock.Anything, mock.Anything).
-			Return(cm.pgxBatchResultMock)
-
-		cm.pgxTxMock.EXPECT().
-			Commit(mock.Anything).
-			Return(nil)
-		cm.pgxTxMock.EXPECT().
-			Rollback(mock.Anything).
-			Return(nil)
-
-		cm.connMock.EXPECT().
-			Release().
-			Return()
-
-		result, err := Exec(t.Context(), cm.Client, items, prehasher, queryBuilder)
+		result, err := pgxs.Exec(t.Context(), db, items, prehasher, queryBuilder)
 		require.NoError(t, err)
 		require.NotNil(t, result)
 		require.Equal(t, 1, result.Total)
@@ -81,128 +52,27 @@ func TestExec(t *testing.T) {
 		require.NoError(t, result.BatchResults.Err())
 	})
 
-	t.Run("success single shard without tx", func(t *testing.T) {
-		t.Parallel()
-		cm := clientMocks(t)
-		cm.batchTx = false
-
-		items := []testItem{{ID: "1", Name: "Alice"}}
-
-		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
-			Return("shard_1", nil)
-
-		cm.wrapPoolMock.EXPECT().
-			GetPool("shard_1").
-			Return(cm.poolMock, nil)
-
-		cm.poolMock.EXPECT().
-			Acquire(mock.Anything).
-			Return(cm.connMock, nil)
-
-		// Нет ожиданий Begin, Commit, Rollback
-
-		cm.pgxBatchResultMock.EXPECT().
-			Exec().
-			Return(pgconn.NewCommandTag("INSERT 1"), nil)
-		cm.pgxBatchResultMock.EXPECT().
-			Close().
-			Return(nil)
-
-		cm.connMock.EXPECT().
-			SendBatch(mock.Anything, mock.Anything).
-			Return(cm.pgxBatchResultMock)
-
-		cm.connMock.EXPECT().
-			Release().
-			Return()
-
-		result, err := Exec(t.Context(), cm.Client, items, prehasher, queryBuilder)
-		require.NoError(t, err)
-		require.NotNil(t, result)
-		require.Equal(t, 1, result.Total)
-		require.Equal(t, int64(1), result.RowsAffected)
-		require.Contains(t, result.BatchResults, "shard_1")
-		require.NoError(t, result.BatchResults.Err())
-	})
-
 	t.Run("success multiple shards", func(t *testing.T) {
 		t.Parallel()
-		cm := clientMocks(t)
-		cm.batchTx = true
+		b1 := pgxs.BucketIdFromHash([]byte("1"), 4)
+		b2 := pgxs.BucketIdFromHash([]byte("2"), 4)
+		require.NotEqual(t, b1, b2)
 
-		items := []testItem{
-			{ID: "1", Name: "Alice"},
-			{ID: "2", Name: "Bob"},
+		mapping := map[pgxs.BucketID]string{0: "shard_1", 1: "shard_1", 2: "shard_1", 3: "shard_1"}
+		mapping[b1] = "shard_1"
+		mapping[b2] = "shard_2"
+		db := newFakeRunner(mapping)
+
+		items := []testItem{{ID: "1", Name: "Alice"}, {ID: "2", Name: "Bob"}}
+		db.run = func(_ context.Context, _ string, queries []queuedQuery, consume func(pgx.BatchResults, int) error) error {
+			results := make([]*fakeQueryResult, len(queries))
+			for i := range results {
+				results[i] = &fakeQueryResult{tag: pgconn.NewCommandTag("INSERT 1")}
+			}
+			return consume(&fakeBatchResults{results: results}, len(queries))
 		}
 
-		// изначально поставили нужные бакеты. TODO: замокать?
-		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
-			Return("shard_1", nil).Once()
-		cm.mappingMock.EXPECT().
-			GetShard(BucketID(3)).
-			Return("shard_2", nil).Once()
-
-		// Для shard_1
-		cm.wrapPoolMock.EXPECT().
-			GetPool("shard_1").
-			Return(cm.poolMock, nil)
-		cm.poolMock.EXPECT().
-			Acquire(mock.Anything).
-			Return(cm.connMock, nil)
-		cm.connMock.EXPECT().
-			Begin(mock.Anything).
-			Return(cm.pgxTxMock, nil)
-		cm.pgxBatchResultMock.EXPECT().
-			Exec().
-			Return(pgconn.NewCommandTag("INSERT 1"), nil)
-		cm.pgxBatchResultMock.EXPECT().
-			Close().
-			Return(nil)
-		cm.pgxTxMock.EXPECT().
-			SendBatch(mock.Anything, mock.Anything).
-			Return(cm.pgxBatchResultMock)
-		cm.pgxTxMock.EXPECT().
-			Commit(mock.Anything).
-			Return(nil)
-		cm.pgxTxMock.EXPECT().
-			Rollback(mock.Anything).
-			Return(nil)
-		cm.connMock.EXPECT().
-			Release().
-			Return()
-
-		// Для shard_2
-		cm.wrapPoolMock.EXPECT().
-			GetPool("shard_2").
-			Return(cm.poolMock, nil)
-		cm.poolMock.EXPECT().
-			Acquire(mock.Anything).
-			Return(cm.connMock, nil)
-		cm.connMock.EXPECT().
-			Begin(mock.Anything).
-			Return(cm.pgxTxMock, nil)
-		cm.pgxBatchResultMock.EXPECT().
-			Exec().
-			Return(pgconn.NewCommandTag("INSERT 1"), nil)
-		cm.pgxBatchResultMock.EXPECT().
-			Close().
-			Return(nil)
-		cm.pgxTxMock.EXPECT().
-			SendBatch(mock.Anything, mock.Anything).
-			Return(cm.pgxBatchResultMock)
-		cm.pgxTxMock.EXPECT().
-			Commit(mock.Anything).
-			Return(nil)
-		cm.pgxTxMock.EXPECT().
-			Rollback(mock.Anything).
-			Return(nil)
-		cm.connMock.EXPECT().
-			Release().
-			Return()
-
-		result, err := Exec(t.Context(), cm.Client, items, prehasher, queryBuilder)
+		result, err := pgxs.Exec(t.Context(), db, items, prehasher, queryBuilder)
 		require.NoError(t, err)
 		require.NotNil(t, result)
 		require.Equal(t, 2, result.Total)
@@ -213,97 +83,44 @@ func TestExec(t *testing.T) {
 		require.NoError(t, result.Err())
 	})
 
+	t.Run("empty items", func(t *testing.T) {
+		t.Parallel()
+		db := newFakeRunner(map[pgxs.BucketID]string{0: "shard_1", 1: "shard_1", 2: "shard_1", 3: "shard_1"})
+
+		result, err := pgxs.Exec(t.Context(), db, []testItem{}, prehasher, queryBuilder)
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		require.Equal(t, 0, result.Total)
+		require.Equal(t, int64(0), result.RowsAffected)
+		require.Empty(t, result.BatchResults)
+	})
+
 	t.Run("mapping error", func(t *testing.T) {
 		t.Parallel()
-		cm := clientMocks(t)
 		items := []testItem{{ID: "1", Name: "Alice"}}
+		missing := pgxs.BucketIdFromHash(prehasher(items[0]), 4)
+		mapping := map[pgxs.BucketID]string{0: "shard_1", 1: "shard_1", 2: "shard_1", 3: "shard_1"}
+		delete(mapping, missing)
+		db := newFakeRunner(mapping)
+		db.buckets = 4
 
-		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
-			Return(mock.Anything, assert.AnError)
-
-		result, err := Exec(t.Context(), cm.Client, items, prehasher, queryBuilder)
+		result, err := pgxs.Exec(t.Context(), db, items, prehasher, queryBuilder)
 		require.Error(t, err)
-		require.ErrorIs(t, err, assert.AnError)
+		require.Contains(t, err.Error(), "mapping error")
 		require.Nil(t, result)
 	})
 
-	t.Run("get pool error", func(t *testing.T) {
+	t.Run("get pool error is returned", func(t *testing.T) {
 		t.Parallel()
-		cm := clientMocks(t)
+		db := newFakeRunner(map[pgxs.BucketID]string{0: "shard_1", 1: "shard_1", 2: "shard_1", 3: "shard_1"})
 		items := []testItem{{ID: "1", Name: "Alice"}}
+		db.run = func(context.Context, string, []queuedQuery, func(pgx.BatchResults, int) error) error {
+			return assert.AnError
+		}
 
-		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
-			Return("shard_1", nil)
-
-		cm.wrapPoolMock.EXPECT().
-			GetPool("shard_1").
-			Return(nil, assert.AnError)
-
-		result, err := Exec(context.Background(), cm.Client, items, prehasher, queryBuilder)
-		require.NoError(t, err)
-		require.NotNil(t, result)
-		require.Contains(t, result.BatchResults, "shard_1")
-		require.Error(t, result.BatchResults["shard_1"].Err)
-		require.Error(t, result.BatchResults.Err())
-		require.ErrorIs(t, result.Err(), assert.AnError)
-	})
-
-	t.Run("acquire error", func(t *testing.T) {
-		t.Parallel()
-		cm := clientMocks(t)
-		items := []testItem{{ID: "1", Name: "Alice"}}
-
-		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
-			Return("shard_1", nil)
-
-		cm.wrapPoolMock.EXPECT().
-			GetPool("shard_1").
-			Return(cm.poolMock, nil)
-
-		cm.poolMock.EXPECT().
-			Acquire(mock.Anything).
-			Return(nil, assert.AnError)
-
-		result, err := Exec(t.Context(), cm.Client, items, prehasher, queryBuilder)
-		require.NoError(t, err)
-		require.NotNil(t, result)
-		require.Contains(t, result.BatchResults, "shard_1")
-		require.Error(t, result.BatchResults["shard_1"].Err)
-		require.Error(t, result.BatchResults.Err())
-		require.ErrorIs(t, result.Err(), assert.AnError)
-	})
-
-	t.Run("begin tx error", func(t *testing.T) {
-		t.Parallel()
-		cm := clientMocks(t)
-		cm.batchTx = true
-		items := []testItem{{ID: "1", Name: "Alice"}}
-
-		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
-			Return("shard_1", nil)
-
-		cm.wrapPoolMock.EXPECT().
-			GetPool("shard_1").
-			Return(cm.poolMock, nil)
-
-		cm.poolMock.EXPECT().
-			Acquire(mock.Anything).
-			Return(cm.connMock, nil)
-
-		cm.connMock.EXPECT().
-			Begin(mock.Anything).
-			Return(nil, assert.AnError)
-
-		cm.connMock.EXPECT().
-			Release().
-			Return()
-
-		result, err := Exec(t.Context(), cm.Client, items, prehasher, queryBuilder)
-		require.NoError(t, err)
+		result, err := pgxs.Exec(t.Context(), db, items, prehasher, queryBuilder)
+		require.Error(t, err)
+		require.ErrorIs(t, err, assert.AnError)
 		require.NotNil(t, result)
 		require.Contains(t, result.BatchResults, "shard_1")
 		require.Error(t, result.BatchResults["shard_1"].Err)
@@ -313,161 +130,77 @@ func TestExec(t *testing.T) {
 
 	t.Run("exec error", func(t *testing.T) {
 		t.Parallel()
-		cm := clientMocks(t)
-		cm.batchTx = true
+		db := newFakeRunner(map[pgxs.BucketID]string{0: "shard_1", 1: "shard_1", 2: "shard_1", 3: "shard_1"})
 		items := []testItem{{ID: "1", Name: "Alice"}}
+		db.run = func(_ context.Context, _ string, queries []queuedQuery, consume func(pgx.BatchResults, int) error) error {
+			return consume(&fakeBatchResults{results: []*fakeQueryResult{{err: assert.AnError}}}, len(queries))
+		}
 
-		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
-			Return("shard_1", nil)
-
-		cm.wrapPoolMock.EXPECT().
-			GetPool("shard_1").
-			Return(cm.poolMock, nil)
-
-		cm.poolMock.EXPECT().
-			Acquire(mock.Anything).
-			Return(cm.connMock, nil)
-
-		cm.connMock.EXPECT().
-			Begin(mock.Anything).
-			Return(cm.pgxTxMock, nil)
-
-		cm.pgxTxMock.EXPECT().
-			SendBatch(mock.Anything, mock.Anything).
-			Return(cm.pgxBatchResultMock)
-
-		cm.pgxBatchResultMock.EXPECT().
-			Exec().
-			Return(pgconn.CommandTag{}, assert.AnError)
-
-		cm.pgxBatchResultMock.EXPECT().
-			Close().
-			Return(nil)
-
-		cm.pgxTxMock.EXPECT().
-			Rollback(mock.Anything).
-			Return(nil)
-
-		cm.connMock.EXPECT().
-			Release().
-			Return()
-
-		result, err := Exec(t.Context(), cm.Client, items, prehasher, queryBuilder)
-		require.NoError(t, err)
+		result, err := pgxs.Exec(t.Context(), db, items, prehasher, queryBuilder)
+		require.Error(t, err)
+		require.ErrorIs(t, err, assert.AnError)
 		require.NotNil(t, result)
 		require.Contains(t, result.BatchResults, "shard_1")
 		require.Error(t, result.BatchResults["shard_1"].Err)
-		require.Error(t, result.BatchResults.Err())
-		require.ErrorIs(t, result.Err(), assert.AnError)
+		require.Equal(t, 0, result.Total)
+		require.Equal(t, int64(0), result.RowsAffected)
 	})
 
-	t.Run("batch close error", func(t *testing.T) {
+	t.Run("error on one shard does not lose results of another", func(t *testing.T) {
 		t.Parallel()
-		cm := clientMocks(t)
-		cm.batchTx = true
-		items := []testItem{{ID: "1", Name: "Alice"}}
+		b1 := pgxs.BucketIdFromHash([]byte("1"), 4)
+		b2 := pgxs.BucketIdFromHash([]byte("2"), 4)
+		require.NotEqual(t, b1, b2)
 
-		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
-			Return("shard_1", nil)
+		mapping := map[pgxs.BucketID]string{0: "shard_1", 1: "shard_1", 2: "shard_1", 3: "shard_1"}
+		mapping[b1] = "shard_1"
+		mapping[b2] = "shard_2"
+		db := newFakeRunner(mapping)
+		items := []testItem{{ID: "1", Name: "Alice"}, {ID: "2", Name: "Bob"}}
 
-		cm.wrapPoolMock.EXPECT().
-			GetPool("shard_1").
-			Return(cm.poolMock, nil)
+		db.run = func(_ context.Context, shard string, queries []queuedQuery, consume func(pgx.BatchResults, int) error) error {
+			if shard == "shard_2" {
+				return assert.AnError
+			}
+			results := make([]*fakeQueryResult, len(queries))
+			for i := range results {
+				results[i] = &fakeQueryResult{tag: pgconn.NewCommandTag("INSERT 1")}
+			}
+			return consume(&fakeBatchResults{results: results}, len(queries))
+		}
 
-		cm.poolMock.EXPECT().
-			Acquire(mock.Anything).
-			Return(cm.connMock, nil)
-
-		cm.connMock.EXPECT().
-			Begin(mock.Anything).
-			Return(cm.pgxTxMock, nil)
-
-		cm.pgxTxMock.EXPECT().
-			SendBatch(mock.Anything, mock.Anything).
-			Return(cm.pgxBatchResultMock)
-
-		cm.pgxBatchResultMock.EXPECT().
-			Exec().
-			Return(pgconn.NewCommandTag("INSERT 1"), nil)
-		cm.pgxBatchResultMock.EXPECT().
-			Close().
-			Return(assert.AnError)
-
-		cm.pgxTxMock.EXPECT().
-			Rollback(mock.Anything).
-			Return(nil)
-
-		cm.connMock.EXPECT().
-			Release().
-			Return()
-
-		result, err := Exec(t.Context(), cm.Client, items, prehasher, queryBuilder)
-		require.NoError(t, err)
-		require.NotNil(t, result)
-		require.Contains(t, result.BatchResults, "shard_1")
-		require.Error(t, result.BatchResults["shard_1"].Err)
-		require.Error(t, result.BatchResults.Err())
-		require.ErrorIs(t, result.Err(), assert.AnError)
+		result, err := pgxs.Exec(t.Context(), db, items, prehasher, queryBuilder)
+		require.Error(t, err)
+		require.ErrorIs(t, err, assert.AnError)
+		require.Equal(t, 1, result.Total)
+		require.Equal(t, int64(1), result.RowsAffected)
+		require.NoError(t, result.BatchResults["shard_1"].Err)
+		require.Error(t, result.BatchResults["shard_2"].Err)
 	})
 
-	t.Run("commit error", func(t *testing.T) {
+	t.Run("prehasher nil", func(t *testing.T) {
 		t.Parallel()
-		cm := clientMocks(t)
-		cm.batchTx = true
-		items := []testItem{{ID: "1", Name: "Alice"}}
+		db := newFakeRunner(map[pgxs.BucketID]string{0: "shard_1", 1: "shard_1", 2: "shard_1", 3: "shard_1"})
 
-		cm.mappingMock.EXPECT().
-			GetShard(BucketID(0)).
-			Return("shard_1", nil)
+		result, err := pgxs.Exec(t.Context(), db, []testItem{}, nil, queryBuilder)
+		require.Error(t, err)
+		require.Nil(t, result)
+	})
 
-		cm.wrapPoolMock.EXPECT().
-			GetPool("shard_1").
-			Return(cm.poolMock, nil)
+	t.Run("query nil", func(t *testing.T) {
+		t.Parallel()
+		db := newFakeRunner(map[pgxs.BucketID]string{0: "shard_1", 1: "shard_1", 2: "shard_1", 3: "shard_1"})
 
-		cm.poolMock.EXPECT().
-			Acquire(mock.Anything).
-			Return(cm.connMock, nil)
+		result, err := pgxs.Exec(t.Context(), db, []testItem{}, prehasher, nil)
+		require.Error(t, err)
+		require.Nil(t, result)
+	})
 
-		cm.connMock.EXPECT().
-			Begin(mock.Anything).
-			Return(cm.pgxTxMock, nil)
+	t.Run("nil runner", func(t *testing.T) {
+		t.Parallel()
 
-		cm.pgxTxMock.EXPECT().
-			SendBatch(mock.Anything, mock.Anything).
-			Return(cm.pgxBatchResultMock)
-
-		cm.pgxBatchResultMock.EXPECT().
-			Exec().
-			Return(pgconn.NewCommandTag("INSERT 1"), nil)
-
-		cm.pgxBatchResultMock.EXPECT().
-			Close().
-			Return(nil)
-
-		cm.pgxTxMock.EXPECT().
-			Commit(mock.Anything).
-			Return(assert.AnError)
-
-		cm.connMock.EXPECT().
-			Release().
-			Return()
-
-		cm.pgxTxMock.EXPECT().
-			Rollback(mock.Anything).
-			Return(nil)
-
-		cm.connMock.EXPECT().
-			Release().
-			Return()
-
-		result, err := Exec(t.Context(), cm.Client, items, prehasher, queryBuilder)
-		require.NoError(t, err)
-		require.NotNil(t, result)
-		require.Contains(t, result.BatchResults, "shard_1")
-		require.Error(t, result.BatchResults["shard_1"].Err)
-		require.Error(t, result.Err())
-		require.ErrorIs(t, result.Err(), assert.AnError)
+		result, err := pgxs.Exec(t.Context(), nil, []testItem{}, prehasher, queryBuilder)
+		require.Error(t, err)
+		require.Nil(t, result)
 	})
 }

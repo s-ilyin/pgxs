@@ -1,27 +1,24 @@
 all: false
-dir: "."
-filename: "pgxs_{{.InterfaceName | snakecase}}_mock.go"       # имя файла в snake_case
+dir: "mocks"
+filename: "pgxs_{{.InterfaceName | snakecase}}_mock.go"
 force-file-write: true
 formatter: goimports
 log-level: warn
-pkgname: pgxs                                      # пакет моков будет mocks
+pkgname: mocks
 structname: "{{.InterfaceName}}Mock"
-inpackage: true
+inpackage: false
 recursive: true
 require-template-schema-exists: true
 template: testify
 template-schema: "{{.Template}}.schema.json"
 packages:
-  github.com/s-ilyin/pgxs:                           # ваш пакет
+  github.com/s-ilyin/pgxs:
     config:
-        all: true
+      all: true
   github.com/jackc/pgx/v5:
     config:
       filename: "pgx_{{.InterfaceName | snakecase}}_mock.go"
       structname: "Pgx{{.InterfaceName}}Mock"
-      dir: "mocks"
-      inpackage: false
-      pkgname: mocks 
     interfaces:
       Tx:
       BatchResults:

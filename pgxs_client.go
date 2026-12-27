@@ -2,41 +2,22 @@ package pgxs
 
 import (
 	"context"
-	"fmt"
 	"runtime"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type RetryPool interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
-	Begin(ctx context.Context) (pgx.Tx, error)
-	BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pgx.Tx, error)
-	Stat() *pgxpool.Stat
-	Ping(ctx context.Context) error
-	Acquire(ctx context.Context) (RetryConn, error)
-	Close()
-}
+// Убеждаемся на этапе компиляции, что *Client реализует публичные интерфейсы.
+var (
+	_ BatchRunner = (*Client)(nil)
+	_ Sharder     = (*Client)(nil)
+	_ pgx.Tx      = (*wrapTx)(nil)
+)
 
-// RetryConner — интерфейс для RetryConn.
-type RetryConn interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
-	Begin(ctx context.Context) (pgx.Tx, error)
-	BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pgx.Tx, error)
-	Release()
-}
-
-// Client – основной маршрутизатор запросов по шардам.
+// Client — основной маршрутизатор запросов по шардам.
 type Client struct {
 	config         *Config
 	mapping        Mapping
@@ -46,12 +27,21 @@ type Client struct {
 	concurrency    int
 	batchTx        bool
 	schemaNames    []string
+	observer       Observer
+	role           ClusterRole
+
+	// lifecycle хранит состояние open/draining/closed, счётчик in-flight
+	// операций и каналы синхронизации Shutdown.
+	// Указатель разделяется всеми role-bound представлениями *Client,
+	// созданными через WithRole: они используют общие пулы и lifecycle.
+	lifecycle *clientLifecycle
 }
 
-// ClientOption – функциональная опция для клиента.
+// ClientOption — функциональная опция для клиента.
 type ClientOption func(*Client)
 
-// WithMaxParallelQueries устанавливает максимальное число одновременных запросов при параллельным запросах.
+// WithConcurrency устанавливает максимальное число одновременно обрабатываемых
+// шардов в массовых операциях. Значения <= 0 игнорируются.
 func WithConcurrency(n int) ClientOption {
 	return func(c *Client) {
 		if n > 0 {
@@ -81,6 +71,7 @@ func WithPoolOptions(opts ...PoolOption) ClientOption {
 	}
 }
 
+// DefaultConcurrency возвращает число одновременных шардов по умолчанию.
 func DefaultConcurrency(shards int) int {
 	gmp := runtime.GOMAXPROCS(0) // учитывает cgroup limits
 	want := min(max(gmp*2, 4), 8)
@@ -91,32 +82,30 @@ func DefaultConcurrency(shards int) int {
 }
 
 // New создаёт новый клиент с заданным конфигом и опциями.
-func New(ctx context.Context, cfg *Config, opts ...ClientOption) (*Client, error) {
+// Конфиг передаётся по значению и глубоко копируется (включая срезы Shards и
+// Mapping), поэтому последующие изменения исходной структуры не влияют на клиент.
+func New(ctx context.Context, cfg Config, opts ...ClientOption) (*Client, error) {
+	cfg = cfg.clone()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	mapping, err := newMapping(cfg)
+	mapping, err := newMapping(&cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	if cfg.Retry.MaxAttempts == 0 {
-		cfg.Retry.MaxAttempts = 1
-		cfg.Retry.BaseDelay = 0
-		cfg.Retry.MaxDelay = 0
-	}
-
 	c := &Client{
-		config:      cfg,
+		config:      &cfg,
 		mapping:     mapping,
 		concurrency: DefaultConcurrency(len(cfg.Shards)),
 		batchTx:     true,
 		poolOpts:    []PoolOption{},
+		lifecycle:   &clientLifecycle{},
 	}
 	for _, opt := range opts {
 		opt(c)
 	}
-	wrapPool, err := newPool(ctx, cfg, c.poolOpts...)
+	wrapPool, err := newPool(ctx, &cfg, c.poolOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -130,26 +119,35 @@ func New(ctx context.Context, cfg *Config, opts ...ClientOption) (*Client, error
 	return c, nil
 }
 
-// Close закрывает все пулы.
-func (c *Client) Close() {
-	c.wrapPool.Close()
+// Stats возвращает статистику пулов роли этого представления *Client по шардам.
+// Для корневого клиента это RoleMaster; для представления из WithRole —
+// выбранная роль. Для статистики конкретной роли используйте StatsForRole.
+func (c *Client) Stats() map[string]*pgxpool.Stat {
+	return c.StatsForRole(c.role)
+}
+
+// StatsForRole возвращает статистику пулов указанной роли по шардам.
+// Для неизвестной роли или при отсутствии пулов возвращает пустую map.
+func (c *Client) StatsForRole(role ClusterRole) map[string]*pgxpool.Stat {
+	if c.wrapPool == nil || !role.valid() {
+		return map[string]*pgxpool.Stat{}
+	}
+	return c.wrapPool.StatsForRole(role)
 }
 
 // ---- Вспомогательные методы ----
 
-func (c *Client) resolve(bucketID BucketID) (shardName, schemaName string, err error) {
-	err = bucketID.Validate(c.config.Buckets)
-	if err != nil {
-		return "", "", fmt.Errorf("resolve bucket: %w", err)
-	}
-
-	shard, err := c.mapping.GetShard(bucketID)
+// resolve возвращает имя шарда и имя схемы для бакета.
+func (c *Client) resolve(bucketID BucketID) (string, string, error) {
+	shard, err := c.ShardFor(bucketID)
 	if err != nil {
 		return "", "", err
 	}
-	return shard, c.schemaNames[bucketID], nil
+	return shard, c.SchemaFor(bucketID), nil
 }
 
+// replaceSchema подставляет имя схемы в SQL: через кастомный replacer или
+// заменой BucketPattern по умолчанию.
 func (c *Client) replaceSchema(sql, schema string) string {
 	if c.schemaReplacer != nil {
 		return c.schemaReplacer(sql, schema)
@@ -157,12 +155,35 @@ func (c *Client) replaceSchema(sql, schema string) string {
 	return strings.ReplaceAll(sql, BucketPattern, schema)
 }
 
-func (c *Client) getPoolByBucket(bucketID BucketID) (RetryPool, string, error) {
+// bucketTargetForRole возвращает шард, схему и пул указанной роли для бакета.
+func (c *Client) bucketTargetForRole(
+	bucketID BucketID,
+	role ClusterRole,
+) (string, string, Pool, error) {
+	// Во время draining/closed клиента не создаём новые объекты Bucket:
+	// вызывающий должен получить ErrClientClosed, а не ошибку пула/маппинга.
+	if err := c.ensureOpen(); err != nil {
+		return "", "", nil, err
+	}
 	shard, schema, err := c.resolve(bucketID)
 	if err != nil {
-		return nil, "", err
+		return "", "", nil, err
 	}
-	pool, err := c.wrapPool.GetPool(shard)
+	pool, err := c.wrapPool.GetPool(shard, role)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return shard, schema, pool, nil
+}
+
+// bucketTarget возвращает шард, схему и пул роли этого клиента для бакета.
+func (c *Client) bucketTarget(bucketID BucketID) (string, string, Pool, error) {
+	return c.bucketTargetForRole(bucketID, c.role)
+}
+
+// getPoolByBucket возвращает пул и имя схемы для бакета на роли этого клиента.
+func (c *Client) getPoolByBucket(bucketID BucketID) (Pool, string, error) {
+	_, schema, pool, err := c.bucketTarget(bucketID)
 	if err != nil {
 		return nil, "", err
 	}
