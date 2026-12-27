@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "The following files are not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: |
+          go vet ./...
+          go vet -tags=pgxs_integration ./...
+          go vet -tags='pgxs_integration pgxs_load' ./...
+
+      - name: Unit tests
+        run: go test -count=1 ./...
+
+      - name: Unit tests with race detector
+        run: go test -count=1 -race ./...
+
+      - name: Compile integration tests
+        run: go test -tags=pgxs_integration -run '^$' -count=1 ./pgxs_test
+
+      - name: Compile load tests
+        run: go test -tags='pgxs_integration pgxs_load' -run '^$' -count=1 ./pgxs_test
+
+      - name: Check production dependencies
+        run: |
+          if go list -deps . | grep -E 'github\.com/stretchr/testify|github\.com/pashagolub/pgxmock'; then
+            echo "Production package must not depend on test-only packages"
+            exit 1
+          fi
+
+  integration:
+    name: Integration tests (PostgreSQL ${{ matrix.postgres }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["15", "16", "17", "18"]
+    services:
+      postgres-shard-1:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_DB: testdb
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d testdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      postgres-shard-2:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_DB: testdb
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d testdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PG_SHARD_1_DSN: postgres://postgres:postgres@localhost:5432/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff
+      PG_SHARD_2_DSN: postgres://postgres:postgres@localhost:5433/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Integration tests
+        run: go test -tags=pgxs_integration -count=1 -v ./pgxs_test

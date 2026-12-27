@@ -8,6 +8,11 @@ services:
       POSTGRES_PASSWORD: ${PG_SHARD_1_PASSWORD}
     ports:
       - "${PG_SHARD_1_PORT}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
     restart: unless-stopped
 
   pg-shard-2-cluster:
@@ -19,4 +24,9 @@ services:
       POSTGRES_PASSWORD: ${PG_SHARD_2_PASSWORD}
     ports:
       - "${PG_SHARD_2_PORT}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
     restart: unless-stopped

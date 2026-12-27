@@ -1,0 +1,66 @@
+name: Load test
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: "Test duration (Go duration, e.g. 30s)"
+        required: false
+        default: "30s"
+      workers:
+        description: "Number of concurrent workers"
+        required: false
+        default: "8"
+
+permissions:
+  contents: read
+
+jobs:
+  load:
+    name: Load test (PostgreSQL 17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres-shard-1:
+        image: postgres:17
+        env:
+          POSTGRES_DB: testdb
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d testdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      postgres-shard-2:
+        image: postgres:17
+        env:
+          POSTGRES_DB: testdb
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d testdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PG_SHARD_1_DSN: postgres://postgres:postgres@localhost:5432/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff
+      PG_SHARD_2_DSN: postgres://postgres:postgres@localhost:5433/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff
+      PGXS_LOAD_DURATION: ${{ github.event.inputs.duration || '30s' }}
+      PGXS_LOAD_WORKERS: ${{ github.event.inputs.workers || '8' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Load test
+        run: go test -tags='pgxs_integration pgxs_load' -count=1 -run '^TestLoad$' -v ./pgxs_test
