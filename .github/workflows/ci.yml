@@ -168,6 +168,10 @@ jobs:
     env:
       PG_SHARD_1_DSN: postgres://postgres:postgres@localhost:5432/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff
       PG_SHARD_2_DSN: postgres://postgres:postgres@localhost:5433/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff
+      PG_SHARD_1_SYNC_DSN: postgres://postgres:postgres@localhost:5432/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff%20-c%20default_transaction_read_only%3Don
+      PG_SHARD_1_ASYNC_DSN: postgres://postgres:postgres@localhost:5432/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff%20-c%20default_transaction_read_only%3Don
+      PG_SHARD_2_SYNC_DSN: postgres://postgres:postgres@localhost:5433/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff%20-c%20default_transaction_read_only%3Don
+      PG_SHARD_2_ASYNC_DSN: postgres://postgres:postgres@localhost:5433/testdb?sslmode=disable&options=-c%20synchronous_commit%3Doff%20-c%20default_transaction_read_only%3Don
       PGXS_LOAD_DURATION: ${{ github.event.inputs.load_duration || '30s' }}
       PGXS_LOAD_WORKERS: ${{ github.event.inputs.load_workers || '8' }}
     steps:
