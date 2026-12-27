@@ -2,11 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, 'release-*']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
 
 jobs:
   unit:
@@ -35,6 +40,11 @@ jobs:
           go vet ./...
           go vet -tags=pgxs_integration ./...
           go vet -tags='pgxs_integration pgxs_load' ./...
+
+      - name: Lint
+        uses: golangci/golangci-lint-action@v10.0.0
+        with:
+          version: v2.14.0
 
       - name: Unit tests
         run: go test -count=1 ./...

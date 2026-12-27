@@ -1209,6 +1209,20 @@ go test -count=1 ./...
 
 Юнит-тесты используют моки и не требуют PostgreSQL.
 
+### Линтер
+
+```bash
+make lint
+```
+
+Если `golangci-lint` не установлен:
+
+```bash
+make lint-install
+```
+
+Конфигурация линтера лежит в `.golangci.yml`.
+
 ### Интеграционные тесты
 
 Интеграционные тесты лежат в `pgxs_test/`, собраны с тегом `pgxs_integration` и работают с двумя реальными шардами PostgreSQL:
@@ -1235,7 +1249,7 @@ go test -tags 'pgxs_integration pgxs_load' -count=1 -run '^TestLoad$' -v ./pgxs_
 
 ### CI
 
-GitHub Actions запускает юнит-тесты и интеграционные тесты на матрице версий PostgreSQL (service containers, два шарда). Нагрузочный тест вынесен в отдельный workflow и запускается по расписанию и вручную.
+GitHub Actions запускает `gofmt`, `go vet`, `golangci-lint`, юнит-тесты, race-тесты и интеграционные тесты на матрице версий PostgreSQL (service containers, два шарда). Интеграционные тесты запускаются на `pull_request`, push в `master`/`release-*` и вручную через `workflow_dispatch`. Нагрузочный тест вынесен в отдельный workflow и запускается по расписанию и вручную.
 
 ---
 

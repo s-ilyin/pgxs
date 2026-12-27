@@ -9,6 +9,8 @@ DOCKER_COMPOSE := docker compose -f $(BUILD_DIR)/docker-compose.test.yml
 MIGRATION_DIR := $(PWD)/pgxs_test/migrations
 MOCKERY ?= mockery
 MOCKERY_VERSION ?= v3.7.4
+GOLANGCI_LINT ?= golangci-lint
+GOLANGCI_LINT_VERSION ?= v2.14.0
 
 .PHONY: help
 help:
@@ -20,6 +22,8 @@ help:
 	@echo "  make migrate             - Применить миграции к шардам"
 	@echo "  make mocks-install       - Установить mockery $(MOCKERY_VERSION)"
 	@echo "  make mocks               - Сгенерировать моки через mockery"
+	@echo "  make lint-install        - Установить golangci-lint $(GOLANGCI_LINT_VERSION)"
+	@echo "  make lint                - Запустить golangci-lint"
 	@echo "  make test                - Запустить юнит-тесты"
 	@echo "  make integration-test    - Запустить интеграционные тесты на локальном PostgreSQL"
 	@echo "  make clean               - Остановить контейнеры и удалить данные"
@@ -56,6 +60,14 @@ mocks-install:
 .PHONY: mocks
 mocks:
 	$(MOCKERY)
+
+.PHONY: lint-install
+lint-install:
+	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+
+.PHONY: lint
+lint:
+	$(GOLANGCI_LINT) run
 
 .PHONY: test
 test:

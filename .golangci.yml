@@ -1,0 +1,18 @@
+version: "2"
+
+run:
+  build-tags:
+    - pgxs_integration
+    - pgxs_load
+  timeout: 5m
+
+linters:
+  default: standard
+  enable:
+    - copyloopvar
+    - errorlint
+    - gocritic
+    - misspell
+    - nilerr
+    - unconvert
+    - unparam

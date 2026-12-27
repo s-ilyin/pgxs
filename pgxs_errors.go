@@ -187,6 +187,8 @@ func classifyErrorTree(err error) ErrorKind {
 // ownErrorKind определяет категорию только самого узла, без обхода вложенных
 // ошибок. Это важно, чтобы ошибки из разных ветвей errors.Join не смешивались
 // через errors.As.
+//
+//nolint:errorlint // функция намеренно проверяет только сам узел, обход делает classifyErrorTree
 func ownErrorKind(err error) ErrorKind {
 	switch err {
 	case ErrClientClosed, context.Canceled:

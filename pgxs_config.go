@@ -74,7 +74,7 @@ func LoadConfigFile(filename string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("open config: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	return LoadConfig(f)
 }
 

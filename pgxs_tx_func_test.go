@@ -12,13 +12,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func mustBucket(t *testing.T, cm *clientMock, id pgxs.BucketID) *pgxs.Bucket {
+func mustBucket(t *testing.T, cm *clientMock) *pgxs.Bucket {
 	t.Helper()
 
-	cm.mappingMock.EXPECT().GetShard(id).Return("shard_1", nil)
+	cm.mappingMock.EXPECT().GetShard(pgxs.BucketID(0)).Return("shard_1", nil)
 	cm.wrapPoolMock.EXPECT().GetPool("shard_1", pgxs.RoleMaster).Return(cm.poolMock, nil)
 
-	b, err := cm.ResolveID(id)
+	b, err := cm.ResolveID(0)
 	require.NoError(t, err)
 	return b
 }
@@ -29,7 +29,7 @@ func TestBucket_BeginFunc(t *testing.T) {
 	t.Run("commits on success", func(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
-		b := mustBucket(t, cm, 0)
+		b := mustBucket(t, cm)
 
 		cm.poolMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil)
 		cm.pgxTxMock.EXPECT().
@@ -50,7 +50,7 @@ func TestBucket_BeginFunc(t *testing.T) {
 	t.Run("rolls back on callback error", func(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
-		b := mustBucket(t, cm, 0)
+		b := mustBucket(t, cm)
 
 		callbackErr := errors.New("callback failed")
 		cm.poolMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil)
@@ -65,7 +65,7 @@ func TestBucket_BeginFunc(t *testing.T) {
 	t.Run("joins rollback error with callback error", func(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
-		b := mustBucket(t, cm, 0)
+		b := mustBucket(t, cm)
 
 		callbackErr := errors.New("callback failed")
 		rollbackErr := errors.New("rollback failed")
@@ -82,7 +82,7 @@ func TestBucket_BeginFunc(t *testing.T) {
 	t.Run("returns begin error without calling callback", func(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
-		b := mustBucket(t, cm, 0)
+		b := mustBucket(t, cm)
 
 		cm.poolMock.EXPECT().Begin(mock.Anything).Return(nil, assert.AnError)
 
@@ -98,7 +98,7 @@ func TestBucket_BeginFunc(t *testing.T) {
 	t.Run("returns commit error", func(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
-		b := mustBucket(t, cm, 0)
+		b := mustBucket(t, cm)
 
 		cm.poolMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil)
 		cm.pgxTxMock.EXPECT().Commit(mock.Anything).Return(assert.AnError)
@@ -110,7 +110,7 @@ func TestBucket_BeginFunc(t *testing.T) {
 	t.Run("rolls back and repanics on panic", func(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
-		b := mustBucket(t, cm, 0)
+		b := mustBucket(t, cm)
 
 		cm.poolMock.EXPECT().Begin(mock.Anything).Return(cm.pgxTxMock, nil)
 		cm.pgxTxMock.EXPECT().Rollback(mock.Anything).Return(nil)
@@ -125,7 +125,7 @@ func TestBucket_BeginFunc(t *testing.T) {
 	t.Run("rejects nil callback", func(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
-		b := mustBucket(t, cm, 0)
+		b := mustBucket(t, cm)
 
 		err := b.BeginFunc(t.Context(), nil)
 		require.Error(t, err)
@@ -139,7 +139,7 @@ func TestBucket_BeginTxFunc(t *testing.T) {
 	t.Run("commits with options", func(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
-		b := mustBucket(t, cm, 0)
+		b := mustBucket(t, cm)
 
 		opts := pgx.TxOptions{IsoLevel: pgx.Serializable, AccessMode: pgx.ReadOnly}
 		cm.poolMock.EXPECT().BeginTx(mock.Anything, opts).Return(cm.pgxTxMock, nil)
@@ -158,7 +158,7 @@ func TestBucket_BeginTxFunc(t *testing.T) {
 	t.Run("rolls back on callback error", func(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
-		b := mustBucket(t, cm, 0)
+		b := mustBucket(t, cm)
 
 		opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead}
 		callbackErr := errors.New("callback failed")
@@ -174,7 +174,7 @@ func TestBucket_BeginTxFunc(t *testing.T) {
 	t.Run("returns begin error without calling callback", func(t *testing.T) {
 		t.Parallel()
 		cm := clientMocks(t)
-		b := mustBucket(t, cm, 0)
+		b := mustBucket(t, cm)
 
 		opts := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
 		cm.poolMock.EXPECT().BeginTx(mock.Anything, opts).Return(nil, assert.AnError)
